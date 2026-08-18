@@ -157,5 +157,7 @@ modules nested three deep, and 6 scripts.
 
 ## Documents
 
+- [docs/pipeline.md](docs/pipeline.md) — **how a scan runs**: which file does
+  what, in what order, with a flow diagram
 - [docs/landscape.md](docs/landscape.md) — the market, measured tool by tool
 - [docs/architecture.md](docs/architecture.md) — the design decisions
