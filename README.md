@@ -26,9 +26,13 @@ as a single HTML file.
 - Rover (last release **July 2022**), Blast Radius (unmaintained), Terramaid
   (**archived Jul 2026**) and Pluralith (perpetual alpha) are all effectively
   dead — despite being the top search results.
-- **HashiCorp/IBM shipped [Infragraph](https://www.hashicorp.com/en/blog/introducing-hcp-terraform-powered-by-infragraph-in-public-preview)
-  into HCP Terraform public preview in May 2026.** If you are an HCP customer,
-  wait for that instead.
+- **HashiCorp/IBM shipped [Infragraph](https://www.hashicorp.com/en/blog/hcp-terraform-powered-by-infragraph-limited-availability-launch)**
+  — public preview May 2026, limited availability to HCP Terraform Standard and
+  Premium (US instances) since 30 Jun 2026. It graphs *deployed* resources via
+  cloud connectors and correlates them with the IaC that manages them. Powerful,
+  but it answers "what is running and who owns it", not "what does this code
+  build" — and it needs HCP plus cloud credentials.
+  [Details and comparison.](docs/landscape.md#4a-infragraph-in-detail--and-why-it-isnt-this-projects-competitor)
 
 **What nobody does**, and therefore what this project is for:
 
