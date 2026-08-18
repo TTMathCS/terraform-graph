@@ -10,10 +10,20 @@ Python 3.9+ and nothing else.
 git clone https://github.com/TTMathCS/terraform-graph
 cd terraform-graph
 
-python3 -m tfgraph list  /path/to/your/infra     # inventory, prints to stdout
-python3 -m tfgraph scan  /path/to/your/infra -o infra.html
+./tfgraph-cli list /path/to/your/infra              # inventory, prints to stdout
+./tfgraph-cli scan /path/to/your/infra -o infra.html
 open infra.html
 ```
+
+`tfgraph-cli` is self-locating, so it runs from any directory. Put it on your
+PATH once and forget where the repo lives:
+
+```bash
+ln -s "$PWD/tfgraph-cli" ~/bin/tfgraph
+tfgraph scan ~/work/infra -o infra.html
+```
+
+(`python3 -m tfgraph ...` also works, but only from inside the repo.)
 
 Try it against the bundled fixture first:
 
@@ -98,10 +108,14 @@ are independent; it lights up the moment someone adds one.
 
 ## Output formats
 
+The scan **only reads** your Terraform tree — it never writes into it. Output
+goes exactly where you point `-o`, and nowhere else:
+
 ```bash
-python3 -m tfgraph scan ./infra -o graph.html          # interactive report
-python3 -m tfgraph scan ./infra -o graph.json          # the IR
-python3 -m tfgraph scan ./infra -o g.html --json g.json  # both
+tfgraph scan ./infra                        # -> ./tfgraph.html in the CWD
+tfgraph scan ./infra -o graph.html          # interactive report
+tfgraph scan ./infra -o graph.json          # the IR instead
+tfgraph scan ./infra -o g.html --json g.json  # both
 ```
 
 The JSON IR is the actual product; the HTML is one renderer over it. It is
@@ -113,7 +127,7 @@ graph diffs in CI, policy checks, or an MCP server.
 Nothing to install, so publishing docs that cannot drift is three lines:
 
 ```yaml
-- run: python3 -m tfgraph scan ./infra -o site/index.html
+- run: ./tfgraph-cli scan ./infra -o site/index.html
 - uses: actions/upload-pages-artifact@v3
   with: { path: site }
 ```

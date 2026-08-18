@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""Self-locating launcher, so tfgraph runs from any directory.
+
+    ~/terraform-graph/tfgraph-cli scan ~/infra -o infra.html
+
+Or put it on your PATH once:
+
+    ln -s ~/terraform-graph/tfgraph-cli ~/bin/tfgraph
+    tfgraph scan ~/infra -o infra.html
+
+Resolves symlinks, so the link target does not have to sit next to the package.
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from tfgraph.__main__ import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())
