@@ -19,7 +19,7 @@ It is versioned and supported. Do not scrape `terraform graph` DOT output.
 | Tool | Stars | License | Input | Output | Notes |
 |---|---|---|---|---|---|
 | [InfraMap](https://github.com/cycloidio/inframap) | 2.1k | MPL-2.0 | tfstate (v3/v4) or HCL | DOT / PNG | Filters to "relevant" resources per provider (AWS best). Clean, but static image, no drill-down, and it drops resources/edges by design |
-| [TerraVision](https://github.com/patrickchugh/terravision) | 1.6k | **AGPL-3.0** | HCL directly (no state, no creds), or plan.json, or graph.dot | PNG / SVG / PDF / drawio / interactive HTML | Closest thing to your idea. Official cloud icons, VPC/subnet grouping, clickable HTML with search + pan/zoom. AWS 200+ services, GCP/Azure partial. AGPL matters if you ever distribute |
+| [TerraVision](https://github.com/patrickchugh/terravision) | 1.6k | **AGPL-3.0** | a `.tf` directory or git URL — but see the correction in §4b | PNG / SVG / PDF / drawio / interactive HTML, plus `graphdata` JSON and an MCP server | Best-looking output by far. Official cloud icons, VPC/subnet grouping, clickable HTML. AWS 200+ services, GCP/Azure partial. **Not a static parser — it drives the `terraform` binary.** AGPL matters if you ever distribute |
 | [terraform-graph-beautifier](https://github.com/pcasteran/terraform-graph-beautifier) | 390 | Apache-2.0 | `terraform graph` DOT | Cytoscape.js HTML / cyto-json / clean DOT | Small, composable, Go. Strips Terraform's junk nodes. A good reference implementation for the render half |
 | [terraform-visual](https://github.com/hieven/terraform-visual) | — | MIT | plan JSON | HTML report | Plan-diff oriented (what's changing), not architecture |
 
@@ -97,6 +97,100 @@ cloud estate look like and who owns it", Infragraph is a better answer than
 anything you will build, and you should buy it rather than build. The code-side
 graph is a genuinely separate product, not a cheaper version of the same one.
 
+## 4b. Measured, not read: what these tools actually do
+
+Every claim below was produced by running the tool against a fixture of three
+root modules (`network`, `app`, `data`) plus two shared modules, cross-linked
+with `terraform_remote_state`. Tested August 2026 with Terraform v1.13.3.
+
+### `terraform graph` is gated behind `init`
+
+```
+$ terraform graph
+Error: Backend initialization required, please run "terraform init"
+```
+
+`terraform init` then wants backend credentials (an S3 backend produced an AWS
+STS `InvalidClientTokenId` 403). `terraform init -backend=false` skips the
+credentials but still requires `registry.terraform.io` to resolve providers.
+
+**Consequence:** every tool downstream of `terraform graph` or `terraform show
+-json` inherits both requirements. That is most of the ecosystem.
+
+### InfraMap runs with no init and no credentials — but returns very little
+
+It is the only tool tested that produced output with zero setup. The output is
+the problem:
+
+| Command | Result |
+|---|---|
+| `inframap generate --hcl ./network` | **empty** — `strict digraph G {}` |
+| `inframap generate --hcl --raw ./network` | 5 nodes, 4 edges (all `-> aws_vpc.main`) |
+| `inframap generate --hcl --raw ./app` | **empty**, despite an ALB, an ECS cluster, 3 module calls and 2 remote-state blocks |
+| `inframap generate --hcl --raw ./data` | 2 nodes, 1 edge |
+| `inframap generate --hcl .` (estate root) | error — one directory at a time |
+
+Its default provider filtering removed everything in all three root modules;
+`--raw` was required to see anything. It never traverses `module` blocks and
+ignores `terraform_remote_state` entirely.
+
+### TerraVision is not a static HCL parser
+
+This corrects a claim repeated in its own docs and in most write-ups. Observed
+pipeline, from a live run and from `modules/tfwrapper.py`:
+
+```
+write terravision_override.tf   (forces a local backend)
+  -> terraform init
+  -> terraform plan -refresh=false
+  -> terraform show -json
+  -> terraform graph
+```
+
+The local-backend override is a genuinely good trick — it removes the *backend*
+credential requirement. But `terraform init` is mandatory, so provider registry
+access is mandatory. In a sandbox with `registry.terraform.io` blocked it fails
+outright:
+
+```
+ERROR: Cannot perform terraform init using provided source.
+Could not retrieve the list of available versions for provider hashicorp/aws
+```
+
+Worth knowing: current versions ship `terravision graphdata` (JSON IR),
+`terravision visualise` (interactive HTML), and `terravision mcp` (an MCP
+server for AI agents). Version tested: 0.46.4.
+
+### terraform-graph-beautifier genuinely does drill-down
+
+Fed a `terraform graph` DOT file, it produced Cytoscape.js HTML with:
+
+- **real compound nesting** — `module.root.module.api` is the `parent` of its
+  own resources, so modules are boxes you open
+- `cytoscape-expand-collapse` wired up with `expandAll` / `collapseAll`
+- typed nodes (`module`, `resource`, `var`, `output`) with the provider and
+  root junk nodes stripped
+- a `cyto-json` mode that is effectively the IR described in
+  [architecture.md](architecture.md#d3--a-versioned-json-ir-is-the-product-renderers-are-plugins)
+
+**Caveat:** the generated HTML loads Cytoscape from `unpkg.com`, so it is not
+self-contained and breaks offline or under a strict CSP. Fixable with
+`-cyto-html-template` pointing at a template that inlines the JS.
+
+Still downstream of `terraform graph`, so it inherits the `init` requirement.
+
+### Summary
+
+| Tool | Runs without `init` | Sees modules | Sees cross-project links | Drill-down UI | Whole tree at once |
+|---|---|---|---|---|---|
+| `terraform graph` | no | yes | no | no | no |
+| InfraMap | **yes** | no | no | no | no |
+| TerraVision | no | yes | no | pan/zoom HTML | no |
+| terraform-graph-beautifier | no | yes | no | **yes** | no |
+| Rover | no | yes | no | yes (stale, 2022) | no |
+
+Nothing in the last column. That is the whole thesis of this project.
+
 ## 5. The actual gap
 
 Every open-source tool listed above shares three limits:
@@ -120,10 +214,11 @@ file, drill-down — is unoccupied.
 
 Spend two hours, not two weekends:
 
-1. Run **TerraVision** against your real repo. If its HTML is good enough, stop
-   — but check whether AGPL-3.0 is acceptable to you.
-2. Run **terraform-graph-beautifier** on one root module. That shows you what
-   Cytoscape.js drill-down feels like with near-zero effort.
+1. Run **TerraVision** against your real repo. Best-looking output available;
+   needs a working `terraform init`. Check whether AGPL-3.0 is acceptable.
+2. Run **terraform-graph-beautifier** on one root module. It is the cheapest
+   way to see what Cytoscape.js drill-down feels like, and its `cyto-json`
+   output is a working reference for the IR.
 3. If you are on **HCP Terraform Standard or Premium in a US instance** and the
    question you actually want answered is about deployed resources and
    ownership, enable Infragraph instead of building. If your question is about
