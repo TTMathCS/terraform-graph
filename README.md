@@ -132,6 +132,25 @@ Nothing to install, so publishing docs that cannot drift is three lines:
   with: { path: site }
 ```
 
+## Scale
+
+Measured on 20 copies of the bundled fixture — **5,880 nodes, 13,400 edges,
+120 root projects, 460 `.tf` files**:
+
+| | |
+|---|---|
+| scan | **0.5 s** |
+| output | 3.7 MB (0.2 MB gzipped) |
+| open in browser | 0.6 s |
+| redraw a level | 51 ms |
+| drill into a project | 85 ms |
+| search all 5,880 nodes | 89 ms |
+
+It stays fast because **drill-down never renders the whole graph**. At the top
+level 460 nodes are drawn, not 5,880; inside a project, usually fewer than 20.
+The full graph is in the file, but only the level you are looking at is on
+screen.
+
 ## Limits, stated plainly
 
 - **Static analysis only.** `count`/`for_each` are flagged, not expanded — one
