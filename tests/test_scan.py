@@ -181,6 +181,25 @@ class TestGraph(unittest.TestCase):
         self.assertIn(("p:50-app-serving", "p:10-network"),
                       {(e["source"], e["target"]) for e in rs})
 
+    def test_nodes_carry_their_terraform_source(self):
+        n = self.byid["p:20-data-platform|module.dataproc.google_dataproc_cluster.this"]
+        self.assertIsNotNone(n.get("src"))
+        snippet = self.g["sources"][n["src"]]
+        self.assertIn('resource "google_dataproc_cluster" "this"', snippet)
+        self.assertIn("master_config", snippet)          # nested blocks included
+
+    def test_source_snippets_are_deduplicated(self):
+        """The same module used twice must not store its HCL twice."""
+        a = self.byid["p:20-data-platform|module.dataproc.google_dataproc_cluster.this"]
+        b = self.byid["p:30-orchestration|module.dataproc_ref.google_dataproc_cluster.this"]
+        self.assertEqual(a["src"], b["src"])
+        self.assertEqual(len(self.g["sources"]), len(set(self.g["sources"])))
+
+    def test_no_dangling_source_indexes(self):
+        for n in self.g["nodes"]:
+            if n.get("src") is not None:
+                self.assertLess(n["src"], len(self.g["sources"]), n["id"])
+
     def test_no_dangling_edges(self):
         for e in self.g["edges"]:
             self.assertIn(e["source"], self.ids)

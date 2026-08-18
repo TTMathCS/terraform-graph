@@ -17,6 +17,7 @@ from .gcp import classify
 TF_SKIP_DIRS = {".terraform", ".git", ".idea", ".vscode", "node_modules", "__pycache__", ".venv"}
 SCRIPT_EXT = (".sh", ".bash", ".py", ".ps1")
 MAX_MODULE_DEPTH = 12
+MAX_SNIPPET_LINES = 80
 
 
 # --------------------------------------------------------------------------
@@ -31,6 +32,7 @@ class ModuleCall:
     end_line: int
     file: str
     body: str
+    raw: str = ""
     resolved_dir: str | None = None
     count_expr: bool = False
 
@@ -45,6 +47,7 @@ class Decl:
     end_line: int
     file: str
     body: str = ""
+    raw: str = ""
 
 
 @dataclass
@@ -98,24 +101,24 @@ def parse_dir(d: str) -> ModuleDef:
         for b in pf.blocks:
             raw = "\n".join(src_lines[b.line - 1: b.end_line])
             if b.type == "resource" and len(b.labels) >= 2:
-                md.decls.append(Decl("resource", b.labels[0], b.labels[1], b.line, b.end_line, path, b.body))
+                md.decls.append(Decl("resource", b.labels[0], b.labels[1], b.line, b.end_line, path, b.body, raw))
             elif b.type == "data" and len(b.labels) >= 2:
-                md.decls.append(Decl("data", b.labels[0], b.labels[1], b.line, b.end_line, path, b.body))
+                md.decls.append(Decl("data", b.labels[0], b.labels[1], b.line, b.end_line, path, b.body, raw))
             elif b.type == "variable" and b.labels:
-                md.decls.append(Decl("variable", "", b.labels[0], b.line, b.end_line, path, b.body))
+                md.decls.append(Decl("variable", "", b.labels[0], b.line, b.end_line, path, b.body, raw))
             elif b.type == "output" and b.labels:
-                md.decls.append(Decl("output", "", b.labels[0], b.line, b.end_line, path, b.body))
+                md.decls.append(Decl("output", "", b.labels[0], b.line, b.end_line, path, b.body, raw))
             elif b.type == "locals":
                 for attr in hcl.attributes(b.body):
-                    md.decls.append(Decl("local", "", attr, b.line, b.end_line, path, b.body))
+                    md.decls.append(Decl("local", "", attr, b.line, b.end_line, path, b.body, raw))
             elif b.type == "provider" and b.labels:
                 md.has_provider = True
-                md.decls.append(Decl("provider", "", b.labels[0], b.line, b.end_line, path, b.body))
+                md.decls.append(Decl("provider", "", b.labels[0], b.line, b.end_line, path, b.body, raw))
             elif b.type == "module" and b.labels:
                 source = _literal_attr(b.body, raw, "source") or ""
                 md.calls.append(ModuleCall(
                     name=b.labels[0], source=source, line=b.line, end_line=b.end_line,
-                    file=path, body=b.body,
+                    file=path, body=b.body, raw=raw,
                     count_expr=bool(re.search(r"^\s*(count|for_each)\s*=", b.body, re.M)),
                 ))
             elif b.type == "terraform":
@@ -179,6 +182,8 @@ class GraphBuilder:
         self.roots = roots
         self.scripts = scripts
         self.nodes: dict[str, dict] = {}
+        self.sources: list[str] = []
+        self._source_ix: dict[str, int] = {}
         self.edges: list[dict] = []
         self._edge_seen: set[tuple] = set()
         self.known_types = {d.type for md in defs.values() for d in md.by("resource")} | \
@@ -193,6 +198,21 @@ class GraphBuilder:
     # -- helpers ----------------------------------------------------------
     def rel(self, p: str) -> str:
         return os.path.relpath(p, self.root).replace(os.sep, "/")
+
+    def intern_source(self, raw: str) -> int | None:
+        """Store one HCL snippet once, however many instances reference it."""
+        if not raw:
+            return None
+        lines = raw.splitlines()
+        if len(lines) > MAX_SNIPPET_LINES:
+            lines = lines[:MAX_SNIPPET_LINES] + [f"... {len(raw.splitlines()) - MAX_SNIPPET_LINES} more lines"]
+        text = "\n".join(lines)
+        ix = self._source_ix.get(text)
+        if ix is None:
+            ix = len(self.sources)
+            self._source_ix[text] = ix
+            self.sources.append(text)
+        return ix
 
     def add_node(self, nid: str, **kw) -> str:
         if nid not in self.nodes:
@@ -240,6 +260,7 @@ class GraphBuilder:
             "schema": 1,
             "root": self.root,
             "nodes": list(self.nodes.values()),
+            "sources": self.sources,
             "edges": self.edges,
             "diagnostics": sorted({e for md in self.defs.values() for e in md.errors}),
         }
@@ -287,14 +308,14 @@ class GraphBuilder:
                 addr = f"{d.type}.{d.name}"
                 n = self.add_node(nid(addr), kind="resource", label=f"{d.type}.{d.name}",
                                   rtype=d.type, rname=d.name, service=svc, category=cat,
-                                  project=pid, module=parent_id,
+                                  project=pid, module=parent_id, src=self.intern_source(d.raw),
                                   file=f"{self.rel(d.file)}:{d.line}")
             elif d.kind == "data":
                 svc, cat = classify(d.type)
                 addr = f"data.{d.type}.{d.name}"
                 n = self.add_node(nid(addr), kind="data", label=f"data.{d.type}.{d.name}",
                                   rtype=d.type, rname=d.name, service=svc, category=cat,
-                                  project=pid, module=parent_id,
+                                  project=pid, module=parent_id, src=self.intern_source(d.raw),
                                   file=f"{self.rel(d.file)}:{d.line}")
             elif d.kind in ("variable", "output", "local"):
                 addr = f"{d.kind if d.kind != 'variable' else 'var'}.{d.name}"
@@ -322,6 +343,7 @@ class GraphBuilder:
             mid = self.add_node(
                 nid(addr), kind="module", label=call.name, source=call.source,
                 project=pid, module=parent_id, repeated=call.count_expr,
+                src=self.intern_source(call.raw),
                 moduledef=f"m:{self.rel(call.resolved_dir)}" if call.resolved_dir else None,
                 file=f"{self.rel(call.file)}:{call.line}",
             )

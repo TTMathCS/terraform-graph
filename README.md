@@ -40,7 +40,7 @@ Four levels of drill-down, each a dependency graph of that scope:
 | **Estate** | every root project, every shared module, every script — grouped, not chained, because projects are usually peers |
 | **Project** | that project's top-level resources and module calls |
 | **Module** | a module's resources and its child modules — recursively, to any depth |
-| **Detail** | type, GCP service, `file:line`, and every inbound/outbound dependency as a clickable list |
+| **Detail** | type, GCP service, `file:line`, **the actual Terraform source** of that block, and every inbound/outbound dependency as a clickable list |
 
 Double-click to drill in, `Esc` to go up, `/` to search, `f` to fit.
 Click any node to isolate its dependencies; click a dependency in the detail
@@ -101,6 +101,13 @@ Paths are resolved relative to the module directory (`${path.module}` is
 handled), falling back to a basename match only when unambiguous. A script
 referenced from a shared module is linked once per project that uses it.
 Scripts nothing references stay unlinked — often the interesting ones.
+
+**The source itself.** Selecting anything shows the real HCL for that block —
+syntax-highlighted, with a copy button and its `file:line`. Nested config
+blocks are included, so a `google_dataproc_cluster` shows its `cluster_config`,
+`master_config` and `initialization_action` as written. Snippets are
+deduplicated across module instances: in a 5,880-node estate, 63 unique
+snippets totalling 14 KB.
 
 **Cross-project links.** `data "terraform_remote_state"` is resolved to the
 producing project by matching backend `prefix`/`key`. Dormant if your projects
