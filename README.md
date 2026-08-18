@@ -138,7 +138,7 @@ Nothing to install, so publishing docs that cannot drift is three lines:
 python3 -m unittest discover -s tests -v
 ```
 
-20 tests over `examples/gcp-estate`, a fixture of 6 root projects, 11 shared
+22 tests over `examples/gcp-estate`, a fixture of 6 root projects, 11 shared
 modules nested three deep, and 6 scripts.
 
 ## Documents
