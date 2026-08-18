@@ -255,6 +255,44 @@ class TestNonGcpProviders(unittest.TestCase):
         self.assertEqual("other", cat)
 
 
+class TestMultiplePaths(unittest.TestCase):
+    """Six repositories side by side with unrelated folders must be scannable
+    without dragging the neighbours in."""
+
+    def test_scanning_two_paths_keeps_both_and_nothing_else(self):
+        a = os.path.join(FIXTURE, "10-network")
+        b = os.path.join(FIXTURE, "40-databases")
+        g = build([a, b])
+        labels = sorted(n["path"] for n in g["nodes"] if n["kind"] == "project")
+        self.assertEqual(["10-network", "40-databases"], labels)
+
+    def test_repo_prefix_appears_only_when_several_paths_are_scanned(self):
+        one = build([os.path.join(FIXTURE, "10-network")])
+        self.assertEqual(["10-network"],
+                         [n["path"] for n in one["nodes"] if n["kind"] == "project"])
+        two = build([os.path.join(FIXTURE, "10-network"), os.path.join(FIXTURE, "40-databases")])
+        for n in two["nodes"]:
+            if n["kind"] == "resource":
+                self.assertRegex(n["file"], r"^(10-network|40-databases)/")
+
+    def test_exclude_skips_matching_directories(self):
+        full = build([FIXTURE])
+        trimmed = build([FIXTURE], exclude=["*/modules/*", "modules"])
+        self.assertLess(len(trimmed["nodes"]), len(full["nodes"]))
+        self.assertEqual(0, len([n for n in trimmed["nodes"] if n["kind"] == "moduledef"]))
+
+    def test_modules_outside_the_scan_are_reported_not_silently_dropped(self):
+        """Scanning one project of a shared-modules layout must say so."""
+        g = build([os.path.join(FIXTURE, "10-network")])
+        self.assertTrue(g["unresolved_modules"])
+        self.assertIn("../modules/network/vpc", g["unresolved_modules"][0])
+
+    def test_scanned_paths_are_recorded_in_the_graph(self):
+        g = build([os.path.join(FIXTURE, "10-network")])
+        self.assertEqual(1, len(g["scanned"]))
+        self.assertEqual("10-network", g["scanned"][0]["label"])
+
+
 class TestRender(unittest.TestCase):
     def test_template_ships_with_the_package(self):
         """The UI lives in template.html; render.py is useless without it."""

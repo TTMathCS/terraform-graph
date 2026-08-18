@@ -7,6 +7,7 @@ credentials.
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 from dataclasses import dataclass, field
@@ -141,19 +142,54 @@ def parse_dir(d: str) -> ModuleDef:
 # Discovery
 # --------------------------------------------------------------------------
 
-def discover(root: str) -> tuple[dict[str, ModuleDef], list[str], list[str]]:
-    """Return (module defs by dir, root project dirs, script paths)."""
+def label_roots(paths: list[str]) -> list[tuple[str, str]]:
+    """Pair each scanned path with a display label.
+
+    With several repositories the label is the directory name, so nodes read
+    ``payments-infra/10-network``. Where two repositories share a name, the
+    parent directory disambiguates them.
+    """
+    norm = [os.path.normpath(os.path.abspath(p)) for p in paths]
+    names = [os.path.basename(p) or p for p in norm]
+    out = []
+    for p, n in zip(norm, names):
+        if names.count(n) > 1:
+            n = os.path.join(os.path.basename(os.path.dirname(p)), n).replace(os.sep, "/")
+        out.append((p, n))
+    return out
+
+
+def discover(paths, exclude: list[str] | None = None):
+    """Return (module defs by dir, root project dirs, script paths).
+
+    *paths* may be a single directory or a list of them, so six unrelated
+    repositories can be scanned into one estate without dragging in whatever
+    else shares their parent directory.
+    """
+    if isinstance(paths, (str, os.PathLike)):
+        paths = [paths]
+    exclude = exclude or []
     defs: dict[str, ModuleDef] = {}
     scripts: list[str] = []
 
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in TF_SKIP_DIRS and not d.startswith(".")]
-        if any(f.endswith(".tf") for f in filenames):
-            defs[os.path.normpath(dirpath)] = parse_dir(dirpath)
-        scripts += [
-            os.path.normpath(os.path.join(dirpath, f))
-            for f in filenames if f.endswith(SCRIPT_EXT)
-        ]
+    def skipped(path: str) -> bool:
+        return any(fnmatch.fnmatch(path, pat) or fnmatch.fnmatch(os.path.basename(path), pat)
+                   for pat in exclude)
+
+    for root in paths:
+        root = os.path.normpath(os.path.abspath(root))
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames
+                           if d not in TF_SKIP_DIRS and not d.startswith(".")
+                           and not skipped(os.path.join(dirpath, d))]
+            if skipped(dirpath):
+                continue
+            if any(f.endswith(".tf") for f in filenames):
+                defs[os.path.normpath(dirpath)] = parse_dir(dirpath)
+            scripts += [
+                os.path.normpath(os.path.join(dirpath, f))
+                for f in filenames if f.endswith(SCRIPT_EXT)
+            ]
 
     # Resolve local module sources; anything targeted is a shared module.
     targeted: set[str] = set()
@@ -176,8 +212,12 @@ def discover(root: str) -> tuple[dict[str, ModuleDef], list[str], list[str]]:
 # --------------------------------------------------------------------------
 
 class GraphBuilder:
-    def __init__(self, root: str, defs: dict[str, ModuleDef], roots: list[str], scripts: list[str]):
-        self.root = os.path.normpath(root)
+    def __init__(self, scanned: list[tuple[str, str]], defs: dict[str, ModuleDef],
+                 roots: list[str], scripts: list[str]):
+        # longest path first, so a nested scan target wins over its parent
+        self.scanned = sorted(scanned, key=lambda rp: -len(rp[0]))
+        self.multi = len(scanned) > 1
+        self.root = self.scanned[0][0] if self.scanned else "."
         self.defs = defs
         self.roots = roots
         self.scripts = scripts
@@ -197,7 +237,16 @@ class GraphBuilder:
 
     # -- helpers ----------------------------------------------------------
     def rel(self, p: str) -> str:
-        return os.path.relpath(p, self.root).replace(os.sep, "/")
+        """Path for display: repo-relative, prefixed by the repo when several
+        were scanned so identically-named directories stay distinguishable."""
+        p = os.path.normpath(os.path.abspath(p))
+        for root, label in self.scanned:
+            if p == root or p.startswith(root + os.sep):
+                inner = os.path.relpath(p, root).replace(os.sep, "/")
+                if inner == ".":
+                    return label      # the scanned directory itself, not "."
+                return inner if not self.multi else f"{label}/{inner}"
+        return os.path.basename(p)
 
     def intern_source(self, raw: str) -> int | None:
         """Store one HCL snippet once, however many instances reference it."""
@@ -248,6 +297,17 @@ class GraphBuilder:
         return hits[0] if len(hits) == 1 else None
 
     # -- build -------------------------------------------------------------
+    @property
+    def unresolved(self) -> list[str]:
+        """Local module sources that point outside every scanned path."""
+        out = set()
+        for d, md in self.defs.items():
+            for call in md.calls:
+                if call.source.startswith(("./", "../")) and not call.resolved_dir:
+                    out.add(f"{self.rel(call.file)}:{call.line}  module \"{call.name}\" "
+                            f"-> {call.source}")
+        return sorted(out)
+
     def build(self) -> dict:
         for sc in self.scripts:
             self.add_node(f"s:{self.rel(sc)}", kind="script", label=os.path.basename(sc),
@@ -259,10 +319,12 @@ class GraphBuilder:
         return {
             "schema": 1,
             "root": self.root,
+            "scanned": [{"path": r, "label": l} for r, l in self.scanned],
             "nodes": list(self.nodes.values()),
             "sources": self.sources,
             "edges": self.edges,
             "diagnostics": sorted({e for md in self.defs.values() for e in md.errors}),
+            "unresolved_modules": self.unresolved,
         }
 
     def _add_module_defs(self) -> None:
@@ -442,6 +504,8 @@ class GraphBuilder:
                 self.add_edge(pid, producer, "remote_state", via=n["rname"])
                 self.add_edge(n["id"], producer, "remote_state", via=n["rname"])
 
-def build(root: str) -> dict:
-    defs, roots, scripts = discover(root)
-    return GraphBuilder(root, defs, roots, scripts).build()
+def build(paths, exclude: list[str] | None = None) -> dict:
+    if isinstance(paths, (str, os.PathLike)):
+        paths = [paths]
+    defs, roots, scripts = discover(paths, exclude)
+    return GraphBuilder(label_roots(paths), defs, roots, scripts).build()

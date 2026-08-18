@@ -48,9 +48,13 @@ on `sys.path`, so the tool works from any working directory. It then calls
 
 `_cmd_scan` is the only orchestrator. Everything below is called from it.
 
-### 1. Discover — [`scan.py:141`](../tfgraph/scan.py) `discover()`
+### 1. Discover — [`scan.py`](../tfgraph/scan.py) `discover()`
 
-Walks the tree once, skipping `.terraform`, `.git`, `node_modules` and friends.
+Walks **each scanned path** once, skipping `.terraform`, `.git`, `node_modules`
+and friends, plus anything matching `--exclude`. Several paths can be given, so
+six repositories sitting among unrelated folders become one estate without
+their neighbours coming along; `label_roots()` then prefixes node paths with
+the repository name so same-named directories stay distinct.
 
 - Every directory holding at least one `.tf` becomes a **module definition**.
 - Every `.sh` / `.bash` / `.py` / `.ps1` is recorded as a **script**.

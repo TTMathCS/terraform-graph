@@ -15,6 +15,44 @@ cd terraform-graph
 open infra.html
 ```
 
+### Several repositories, one report
+
+Each Terraform project in its own repo, cloned next to unrelated folders? Name
+the ones you want — everything else in the parent directory is ignored:
+
+```bash
+tfgraph scan ~/src/foundation ~/src/network ~/src/data-platform \
+             ~/src/orchestration ~/src/databases ~/src/app-serving \
+             -o estate.html
+```
+
+Or keep the list in a file, one argument per line, and pass it with `@`:
+
+```bash
+cat > repos.txt <<'EOF'
+scan
+/Users/me/src/foundation
+/Users/me/src/network
+/Users/me/src/data-platform
+-o
+estate.html
+EOF
+
+tfgraph @repos.txt
+```
+
+Node labels are prefixed with the repository name when you scan more than one,
+so two repos that both contain `modules/network` stay distinguishable. Use
+`--exclude GLOB` (repeatable) to drop directories inside a repo:
+
+```bash
+tfgraph scan ~/src/*-infra --exclude '*/examples' --exclude '*/test-fixtures'
+```
+
+If a `module { source = "../shared/..." }` points outside everything you
+scanned, the scan says so rather than silently showing an empty module — add
+that directory to the path list to pull it in.
+
 `tfgraph-cli` is self-locating, so it runs from any directory. Put it on your
 PATH once and forget where the repo lives:
 
