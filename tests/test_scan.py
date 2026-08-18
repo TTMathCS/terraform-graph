@@ -1,0 +1,182 @@
+"""Smoke tests over examples/gcp-estate. Stdlib unittest, no dependencies.
+
+    python3 -m unittest discover -s tests -v
+
+The parser is hand-written, so these assertions are the safety net: they pin
+the discovery heuristics, the nested-module addressing, and the reference
+chains that cross module boundaries.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from collections import deque
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tfgraph import hcl                                    # noqa: E402
+from tfgraph.gcp import classify                           # noqa: E402
+from tfgraph.render import render                          # noqa: E402
+from tfgraph.scan import build, discover                   # noqa: E402
+
+FIXTURE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "examples", "gcp-estate")
+
+
+class TestLexer(unittest.TestCase):
+    def test_comments_and_strings_are_blanked_offsets_preserved(self):
+        src = 'a = "literal"  # google_compute_network.ghost\nb = 1\n'
+        clean, strings = hcl.scan(src)
+        self.assertEqual(len(clean), len(src), "offsets must survive scanning")
+        self.assertNotIn("ghost", clean)
+        self.assertIn("literal", [s for _, s in strings])
+
+    def test_interpolations_survive_but_literals_do_not(self):
+        src = 'name = "${var.prefix}-static-text"\n'
+        clean, _ = hcl.scan(src)
+        self.assertIn("var.prefix", clean)
+        self.assertNotIn("static-text", clean)
+
+    def test_heredoc_body_is_not_mistaken_for_code(self):
+        src = 'x = <<EOT\ngoogle_compute_network.ghost\nEOT\ny = aws_vpc.real.id\n'
+        clean, _ = hcl.scan(src)
+        roots = [r for r, _ in hcl.traversals(clean)]
+        self.assertIn("aws_vpc", roots)
+        self.assertNotIn("google_compute_network", roots)
+
+    def test_function_calls_are_not_traversals(self):
+        found = hcl.traversals("x = jsonencode(var.thing)")
+        self.assertEqual([("var", ["thing"])], found)
+
+    def test_attr_exprs_spans_multiple_lines(self):
+        body = 'subnets = [\n  a.b,\n  c.d,\n]\nname = "x"\n'
+        got = dict(hcl.attr_exprs(body))
+        self.assertIn("subnets", got)
+        self.assertIn("c.d", got["subnets"])
+
+
+class TestDiscovery(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.defs, cls.roots, cls.scripts = discover(FIXTURE)
+
+    def test_finds_every_root_project(self):
+        names = sorted(os.path.basename(r) for r in self.roots)
+        self.assertEqual(
+            ["00-foundation", "10-network", "20-data-platform",
+             "30-orchestration", "40-databases", "50-app-serving"], names)
+
+    def test_shared_modules_are_not_counted_as_projects(self):
+        shared = [d for d in self.defs if d not in self.roots]
+        self.assertEqual(11, len(shared))
+        for s in shared:
+            self.assertIn("modules", s)
+
+    def test_finds_scripts(self):
+        self.assertEqual(6, len(self.scripts))
+
+
+class TestGraph(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.g = build(FIXTURE)
+        cls.ids = {n["id"] for n in cls.g["nodes"]}
+        cls.byid = {n["id"]: n for n in cls.g["nodes"]}
+
+    def test_parses_without_diagnostics(self):
+        self.assertEqual([], self.g["diagnostics"])
+
+    def test_grandchild_modules_get_terraform_style_addresses(self):
+        for addr in [
+            "p:50-app-serving|module.mig.module.template.google_compute_instance_template.this",
+            "p:10-network|module.vpc.module.subnet.google_compute_subnetwork.this",
+            "p:40-databases|module.postgres.module.db.google_sql_database.this",
+        ]:
+            self.assertIn(addr, self.ids, addr)
+
+    def test_same_module_reused_by_two_projects_yields_separate_instances(self):
+        a = "p:20-data-platform|module.dataproc.google_dataproc_cluster.this"
+        b = "p:30-orchestration|module.dataproc_ref.google_dataproc_cluster.this"
+        self.assertIn(a, self.ids)
+        self.assertIn(b, self.ids)
+
+    def test_every_node_carries_a_source_location(self):
+        for n in self.g["nodes"]:
+            if n["kind"] in ("resource", "data", "module"):
+                self.assertRegex(n.get("file") or "", r".+\.tf:\d+", n["id"])
+
+    def test_gcp_services_are_classified(self):
+        svc = {n["id"]: n.get("service") for n in self.g["nodes"] if n["kind"] == "resource"}
+        self.assertEqual("Dataproc",
+                         svc["p:20-data-platform|module.dataproc.google_dataproc_cluster.this"])
+        self.assertEqual("Cloud SQL",
+                         svc["p:40-databases|module.postgres.google_sql_database_instance.this"])
+        self.assertEqual("Cloud Load Balancing",
+                         svc["p:50-app-serving|module.lb.module.backend.google_compute_backend_service.this"])
+        self.assertEqual("Cloud Composer",
+                         svc["p:30-orchestration|google_composer_environment.main"])
+
+    def test_dependency_chain_crosses_two_module_boundaries(self):
+        """The LB's backend service must reach the health check defined in a
+        sibling module, via the var/output plumbing between them."""
+        adj: dict[str, list[str]] = {}
+        for e in self.g["edges"]:
+            if e["kind"] in ("ref", "input", "depends_on"):
+                adj.setdefault(e["source"], []).append(e["target"])
+        start = "p:50-app-serving|module.lb.module.backend.google_compute_backend_service.this"
+        goal = "p:50-app-serving|module.mig.google_compute_health_check.this"
+        seen, q = {start}, deque([start])
+        while q:
+            cur = q.popleft()
+            if cur == goal:
+                return
+            for t in adj.get(cur, []):
+                if t not in seen:
+                    seen.add(t)
+                    q.append(t)
+        self.fail("no dependency path from LB backend service to the MIG health check")
+
+    def test_scripts_referenced_from_hcl_are_linked(self):
+        runs = {(e["source"], e["target"]) for e in self.g["edges"] if e["kind"] == "runs"}
+        self.assertIn(("p:50-app-serving", "s:scripts/vm_startup.sh"), runs)
+        self.assertIn(("p:20-data-platform", "s:scripts/dataproc_init_action.sh"), runs)
+
+    def test_shared_module_blast_radius(self):
+        users = {e["target"] for e in self.g["edges"]
+                 if e["kind"] == "instantiates" and e["source"] == "m:modules/common/labels"}
+        projects = {self.byid[u]["project"] for u in users}
+        self.assertEqual(5, len(projects))
+
+    def test_cross_project_remote_state_resolves(self):
+        """Dormant for independent estates, but must work when present."""
+        rs = [e for e in self.g["edges"] if e["kind"] == "remote_state"]
+        self.assertTrue(rs)
+        self.assertIn(("p:50-app-serving", "p:10-network"),
+                      {(e["source"], e["target"]) for e in rs})
+
+    def test_no_dangling_edges(self):
+        for e in self.g["edges"]:
+            self.assertIn(e["source"], self.ids)
+            self.assertIn(e["target"], self.ids)
+
+
+class TestRender(unittest.TestCase):
+    def test_html_is_self_contained(self):
+        html = render(build(FIXTURE), "test")
+        self.assertNotIn('src="http', html)
+        self.assertNotIn('href="http', html)
+        self.assertNotIn("__DATA__", html)
+        self.assertNotIn("__TITLE__", html)
+        self.assertIn("test", html)
+
+    def test_json_payload_cannot_break_out_of_the_script_tag(self):
+        html = render({"schema": 1, "root": ".", "nodes": [
+            {"id": "x", "kind": "script", "label": "</script><img>", "path": "a"}],
+            "edges": [], "diagnostics": []}, "t")
+        self.assertNotIn("</script><img>", html)
+
+
+if __name__ == "__main__":
+    unittest.main()

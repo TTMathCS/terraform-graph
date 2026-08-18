@@ -1,57 +1,138 @@
 # terraform-graph
 
-Scan a tree of Terraform projects and produce an interactive, drill-down graph
-as a single HTML file.
+Scan a tree of Terraform projects and get an interactive, drill-down dependency
+graph as a **single self-contained HTML file**.
 
-> **Status: design phase.** No code yet. Read the two documents below before
-> writing any.
+No `terraform init`. No providers. No cloud credentials. No pip install.
+Python 3.9+ and nothing else.
+
+```bash
+git clone https://github.com/TTMathCS/terraform-graph
+cd terraform-graph
+
+python3 -m tfgraph list  /path/to/your/infra     # inventory, prints to stdout
+python3 -m tfgraph scan  /path/to/your/infra -o infra.html
+open infra.html
+```
+
+Try it against the bundled fixture first:
+
+```bash
+python3 -m tfgraph scan examples/gcp-estate -o /tmp/estate.html
+```
+
+## What you get
+
+Four levels of drill-down, each a dependency graph of that scope:
+
+| Level | Shows |
+|---|---|
+| **Estate** | every root project, every shared module, every script — grouped, not chained, because projects are usually peers |
+| **Project** | that project's top-level resources and module calls |
+| **Module** | a module's resources and its child modules — recursively, to any depth |
+| **Detail** | type, GCP service, `file:line`, and every inbound/outbound dependency as a clickable list |
+
+Double-click to drill in, `Esc` to go up, `/` to search, `f` to fit.
+Click any node to isolate its dependencies; click a dependency in the detail
+panel to jump straight to it.
+
+## Why not an existing tool
+
+Measured, not read — see [docs/landscape.md §4b](docs/landscape.md):
+
+- Everything else works on **one root module** at a time. None scan a tree.
+- Most need a working `terraform init`, so they need the provider registry and
+  often cloud credentials. This runs on a bare checkout, in CI, offline.
+- None follow **nested modules** into grandchildren and keep the dependency
+  chain intact across the `var`/`output` plumbing between them.
+- InfraMap's per-provider grouping is AWS-only; TerraVision's GCP support is
+  partial. On GCP the off-the-shelf options are weaker still.
+
+## What it understands
+
+**Nested modules.** Modules are instantiated per project and addressed exactly
+as Terraform addresses them:
+
+```
+p:50-app-serving|module.mig.module.template.google_compute_instance_template.this
+```
+
+The same shared module used by two projects yields two independent instances.
+
+**Dependencies across module boundaries.** A reference chain is not cut at a
+module call — the child's `var.x` is wired to whatever the parent passed in:
+
+```
+module.lb.module.backend.google_compute_backend_service.this
+  -> module.lb.module.backend.var.health_check_id
+  -> module.lb.var.health_check_id
+  -> module.mig.output.health_check_id
+  -> module.mig.google_compute_health_check.this
+```
+
+**Shared-module blast radius.** Even when projects share no state, they share
+code. Select a shared module to see which projects break if you change it.
+
+**GCP services.** `google_*` types are mapped to Dataproc, Cloud Composer,
+Cloud SQL, Compute Engine, Cloud Load Balancing, Cloud Storage, BigQuery, VPC,
+Secret Manager, IAM and friends — with Load Balancing correctly split out from
+Compute Engine despite the shared `google_compute_` prefix. Filter by category
+from the header.
+
+**Scripts.** `.sh` / `.py` files are inventoried, and linked to the project
+whose HCL names them (`initialization_action`, `startup-script`, `file(...)`).
+Scripts nothing references show up unlinked — often the interesting ones.
+
+**Cross-project links.** `data "terraform_remote_state"` is resolved to the
+producing project by matching backend `prefix`/`key`. Dormant if your projects
+are independent; it lights up the moment someone adds one.
+
+## Output formats
+
+```bash
+python3 -m tfgraph scan ./infra -o graph.html          # interactive report
+python3 -m tfgraph scan ./infra -o graph.json          # the IR
+python3 -m tfgraph scan ./infra -o g.html --json g.json  # both
+```
+
+The JSON IR is the actual product; the HTML is one renderer over it. It is
+versioned (`"schema": 1`) and every node carries `file:line`, so it also feeds
+graph diffs in CI, policy checks, or an MCP server.
+
+## In CI
+
+Nothing to install, so publishing docs that cannot drift is three lines:
+
+```yaml
+- run: python3 -m tfgraph scan ./infra -o site/index.html
+- uses: actions/upload-pages-artifact@v3
+  with: { path: site }
+```
+
+## Limits, stated plainly
+
+- **Static analysis only.** `count`/`for_each` are flagged, not expanded — one
+  node per declaration, not per instance. Computed values are unknown.
+- **Local module sources only.** Registry and git modules appear as a module
+  call but are not followed, because their source is not in your tree.
+- **Hand-written HCL reader**, not `hashicorp/hcl`. That is the price of zero
+  dependencies. It handles comments, heredocs, interpolation and nested blocks,
+  and reports anything it could not parse in the report's diagnostics panel —
+  but check the diagnostics on first run against your real code.
+- Terraform is never executed, so this shows **what your code says**, not what
+  is deployed. For deployed reality see the Infragraph notes in
+  [docs/landscape.md](docs/landscape.md#4a-infragraph-in-detail--and-why-it-isnt-this-projects-competitor).
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+20 tests over `examples/gcp-estate`, a fixture of 6 root projects, 11 shared
+modules nested three deep, and 6 scripts.
 
 ## Documents
 
-- **[docs/landscape.md](docs/landscape.md)** — what already exists on the
-  market, what's dead, and where the gap is.
-- **[docs/architecture.md](docs/architecture.md)** — the five design decisions
-  and the MVP order.
-
-## The short version
-
-**Does this already exist?** Partly.
-
-- [TerraVision](https://github.com/patrickchugh/terravision) (AGPL-3.0) is the
-  closest: parses HCL directly with no credentials and emits interactive HTML
-  with cloud icons. **Try it against your repo before building anything.**
-- [InfraMap](https://github.com/cycloidio/inframap) and
-  [terraform-graph-beautifier](https://github.com/pcasteran/terraform-graph-beautifier)
-  are alive and useful, but single-root-module and static.
-- Rover (last release **July 2022**), Blast Radius (unmaintained), Terramaid
-  (**archived Jul 2026**) and Pluralith (perpetual alpha) are all effectively
-  dead — despite being the top search results.
-- **HashiCorp/IBM shipped [Infragraph](https://www.hashicorp.com/en/blog/hcp-terraform-powered-by-infragraph-limited-availability-launch)**
-  — public preview May 2026, limited availability to HCP Terraform Standard and
-  Premium (US instances) since 30 Jun 2026. It graphs *deployed* resources via
-  cloud connectors and correlates them with the IaC that manages them. Powerful,
-  but it answers "what is running and who owns it", not "what does this code
-  build" — and it needs HCP plus cloud credentials.
-  [Details and comparison.](docs/landscape.md#4a-infragraph-in-detail--and-why-it-isnt-this-projects-competitor)
-
-**What nobody does**, and therefore what this project is for:
-
-1. Many root modules at once — an estate view, not one `apply` unit.
-2. No `terraform init`, no providers, no cloud credentials — pure static HCL,
-   so it runs on any checkout in CI.
-3. Cross-project edges (`terraform_remote_state`, shared data sources,
-   hard-coded ARNs) — the coupling that actually causes outages.
-4. Drill-down as the primary interaction: estate → project → module →
-   resource → source line.
-5. One self-contained HTML file, publishable to GitHub Pages.
-
-## Planned shape
-
-```
-tfgraph scan ./infra -o graph.html     # static HCL, no credentials
-tfgraph scan ./infra -o graph.json     # the IR; renderers are plugins
-tfgraph scan ./infra --plan plan.json  # optional overlay: real counts and IDs
-```
-
-Go (for `hashicorp/hcl/v2` — the expression AST is where the edges live),
-Cytoscape.js + elkjs for compound-node drill-down.
+- [docs/landscape.md](docs/landscape.md) — the market, measured tool by tool
+- [docs/architecture.md](docs/architecture.md) — the design decisions

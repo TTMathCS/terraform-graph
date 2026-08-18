@@ -23,7 +23,24 @@ that nothing else on the market offers; the overlay gets you accuracy where
 someone cares enough to run a plan. If you build plan-first you rebuild Rover,
 which already exists and is already stale.
 
-## D2 — Write it in Go
+## D2 — Written in Python 3 (stdlib only), not Go
+
+> **Revised.** This section originally chose Go. The constraint that changed it:
+> the tool must run on a laptop with nothing installed, and the estate is ~6
+> projects, where Go's single-binary distribution and speed stop being
+> decisive. Python 3 ships on every macOS and Linux box, so `git clone && python3
+> -m tfgraph scan` has no install step at all. The IR (D3) is unchanged, so a Go
+> reimplementation later would not touch the renderer.
+
+The cost is real and worth naming: `hashicorp/hcl/v2` gives a guaranteed-correct
+expression AST, and we now hand-roll that. The mitigation is a lexer that blanks
+comments, string literals and heredoc bodies *while preserving byte offsets*
+(so `file:line` stays exact and interpolation interiors survive), plus a
+diagnostics channel surfaced in the report for anything it could not parse.
+Regex over raw source — the thing the original draft warned against — is not
+used for reference extraction.
+
+## D2 (original) — the case for Go
 
 The reference-extraction step is the entire product, and the libraries for it
 are first-party Go:

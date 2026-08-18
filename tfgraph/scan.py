@@ -1,0 +1,404 @@
+"""Discover Terraform root projects and shared modules, then build the graph.
+
+The scanner never runs ``terraform``. It reads ``.tf`` files directly, so it
+works on a bare checkout with no ``init``, no providers and no cloud
+credentials.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+
+from . import hcl
+from .gcp import classify
+
+TF_SKIP_DIRS = {".terraform", ".git", ".idea", ".vscode", "node_modules", "__pycache__", ".venv"}
+SCRIPT_EXT = (".sh", ".bash", ".py", ".ps1")
+MAX_MODULE_DEPTH = 12
+
+
+# --------------------------------------------------------------------------
+# Module definitions (one per directory of .tf files)
+# --------------------------------------------------------------------------
+
+@dataclass
+class ModuleCall:
+    name: str
+    source: str
+    line: int
+    file: str
+    body: str
+    resolved_dir: str | None = None
+    count_expr: bool = False
+
+
+@dataclass
+class Decl:
+    """A resource, data source, variable, output, local or provider block."""
+    kind: str
+    type: str
+    name: str
+    line: int
+    file: str
+    body: str = ""
+
+
+@dataclass
+class ModuleDef:
+    dir: str
+    decls: list[Decl] = field(default_factory=list)
+    calls: list[ModuleCall] = field(default_factory=list)
+    backend: dict = field(default_factory=dict)
+    strings: list[tuple[str, int, str]] = field(default_factory=list)  # file, line, value
+    errors: list[str] = field(default_factory=list)
+    has_provider: bool = False
+    has_backend: bool = False
+
+    def by(self, kind: str) -> list[Decl]:
+        return [d for d in self.decls if d.kind == kind]
+
+    def find(self, kind: str, type_: str, name: str) -> Decl | None:
+        for d in self.decls:
+            if d.kind == kind and d.type == type_ and d.name == name:
+                return d
+        return None
+
+
+def _read(path: str) -> str:
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
+def _literal_attr(body: str, src: str, name: str) -> str | None:
+    """Pull a simple ``name = "value"`` out of a block, reading the raw source."""
+    m = re.search(rf"^\s*{re.escape(name)}\s*=\s*\"([^\"\n]*)\"", src, re.M)
+    return m.group(1) if m else None
+
+
+def parse_dir(d: str) -> ModuleDef:
+    md = ModuleDef(dir=d)
+    for fn in sorted(os.listdir(d)):
+        if not fn.endswith(".tf"):
+            continue
+        path = os.path.join(d, fn)
+        src = _read(path)
+        pf = hcl.parse(path, src)
+        md.errors += [f"{path}: {e}" for e in pf.errors]
+        md.strings += [(path, ln, val) for ln, val in pf.strings]
+        src_lines = src.splitlines()
+
+        for b in pf.blocks:
+            raw = "\n".join(src_lines[b.line - 1: b.end_line])
+            if b.type == "resource" and len(b.labels) >= 2:
+                md.decls.append(Decl("resource", b.labels[0], b.labels[1], b.line, path, b.body))
+            elif b.type == "data" and len(b.labels) >= 2:
+                md.decls.append(Decl("data", b.labels[0], b.labels[1], b.line, path, b.body))
+            elif b.type == "variable" and b.labels:
+                md.decls.append(Decl("variable", "", b.labels[0], b.line, path, b.body))
+            elif b.type == "output" and b.labels:
+                md.decls.append(Decl("output", "", b.labels[0], b.line, path, b.body))
+            elif b.type == "locals":
+                for attr in hcl.attributes(b.body):
+                    md.decls.append(Decl("local", "", attr, b.line, path, b.body))
+            elif b.type == "provider" and b.labels:
+                md.has_provider = True
+                md.decls.append(Decl("provider", "", b.labels[0], b.line, path, b.body))
+            elif b.type == "module" and b.labels:
+                source = _literal_attr(b.body, raw, "source") or ""
+                md.calls.append(ModuleCall(
+                    name=b.labels[0], source=source, line=b.line, file=path, body=b.body,
+                    count_expr=bool(re.search(r"^\s*(count|for_each)\s*=", b.body, re.M)),
+                ))
+            elif b.type == "terraform":
+                for c in b.children:
+                    if c.type == "backend" and c.labels:
+                        md.has_backend = True
+                        c_raw = "\n".join(src_lines[c.line - 1: c.end_line])
+                        md.backend = {
+                            "type": c.labels[0],
+                            "bucket": _literal_attr(c.body, c_raw, "bucket"),
+                            "prefix": _literal_attr(c.body, c_raw, "prefix"),
+                            "key": _literal_attr(c.body, c_raw, "key"),
+                            "line": c.line,
+                            "file": path,
+                        }
+    return md
+
+
+# --------------------------------------------------------------------------
+# Discovery
+# --------------------------------------------------------------------------
+
+def discover(root: str) -> tuple[dict[str, ModuleDef], list[str], list[str]]:
+    """Return (module defs by dir, root project dirs, script paths)."""
+    defs: dict[str, ModuleDef] = {}
+    scripts: list[str] = []
+
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in TF_SKIP_DIRS and not d.startswith(".")]
+        if any(f.endswith(".tf") for f in filenames):
+            defs[os.path.normpath(dirpath)] = parse_dir(dirpath)
+        scripts += [
+            os.path.normpath(os.path.join(dirpath, f))
+            for f in filenames if f.endswith(SCRIPT_EXT)
+        ]
+
+    # Resolve local module sources; anything targeted is a shared module.
+    targeted: set[str] = set()
+    for d, md in defs.items():
+        for call in md.calls:
+            if call.source.startswith(("./", "../")):
+                cand = os.path.normpath(os.path.join(d, call.source))
+                if cand in defs:
+                    call.resolved_dir = cand
+                    targeted.add(cand)
+
+    roots = [d for d, md in defs.items() if (md.has_backend or md.has_provider) and d not in targeted]
+    if not roots:  # fall back: top-level dirs holding .tf that nothing imports
+        roots = [d for d in defs if d not in targeted]
+    return defs, sorted(roots), sorted(set(scripts))
+
+
+# --------------------------------------------------------------------------
+# Graph construction
+# --------------------------------------------------------------------------
+
+class GraphBuilder:
+    def __init__(self, root: str, defs: dict[str, ModuleDef], roots: list[str], scripts: list[str]):
+        self.root = os.path.normpath(root)
+        self.defs = defs
+        self.roots = roots
+        self.scripts = scripts
+        self.nodes: dict[str, dict] = {}
+        self.edges: list[dict] = []
+        self._edge_seen: set[tuple] = set()
+        self.known_types = {d.type for md in defs.values() for d in md.by("resource")} | \
+                           {d.type for md in defs.values() for d in md.by("data")}
+        self.script_index = {os.path.basename(s): s for s in scripts}
+        # backend key -> project id, for remote-state resolution
+        self.backend_index: dict[str, str] = {}
+
+    # -- helpers ----------------------------------------------------------
+    def rel(self, p: str) -> str:
+        return os.path.relpath(p, self.root).replace(os.sep, "/")
+
+    def add_node(self, nid: str, **kw) -> str:
+        if nid not in self.nodes:
+            self.nodes[nid] = {"id": nid, **kw}
+        return nid
+
+    def add_edge(self, src: str, dst: str, kind: str, **kw) -> None:
+        if src == dst or src not in self.nodes or dst not in self.nodes:
+            return
+        key = (src, dst, kind)
+        if key in self._edge_seen:
+            return
+        self._edge_seen.add(key)
+        self.edges.append({"source": src, "target": dst, "kind": kind, **kw})
+
+    # -- build -------------------------------------------------------------
+    def build(self) -> dict:
+        self._add_module_defs()
+        for rd in self.roots:
+            self._add_project(rd)
+        self._link_remote_state()
+        self._link_scripts()
+        return {
+            "schema": 1,
+            "root": self.root,
+            "nodes": list(self.nodes.values()),
+            "edges": self.edges,
+            "diagnostics": sorted({e for md in self.defs.values() for e in md.errors}),
+        }
+
+    def _add_module_defs(self) -> None:
+        """Node per shared-module *directory*, for the reuse/blast-radius view."""
+        for d, md in self.defs.items():
+            if d in self.roots:
+                continue
+            self.add_node(
+                f"m:{self.rel(d)}", kind="moduledef", label=self.rel(d).split("/")[-1],
+                path=self.rel(d), resources=len(md.by("resource")),
+                inputs=len(md.by("variable")), outputs=len(md.by("output")),
+                submodules=len(md.calls),
+            )
+
+    def _add_project(self, rdir: str) -> None:
+        md = self.defs[rdir]
+        name = self.rel(rdir)
+        pid = f"p:{name}"
+        be = md.backend
+        self.add_node(
+            pid, kind="project", label=name.split("/")[-1], path=name,
+            backend=be.get("type"), backend_key=be.get("prefix") or be.get("key"),
+            file=self.rel(be["file"]) + f":{be['line']}" if be else None,
+        )
+        key = be.get("prefix") or be.get("key")
+        if key:
+            self.backend_index[key.strip("/")] = pid
+        self._instantiate(pid, rdir, "", pid, 0)
+
+    def _instantiate(self, pid: str, mdir: str, prefix: str, parent_id: str, depth: int) -> None:
+        """Create instance nodes for one module invocation, then recurse."""
+        if depth > MAX_MODULE_DEPTH:
+            return
+        md = self.defs[mdir]
+
+        def nid(addr: str) -> str:
+            return f"{pid}|{prefix}{addr}" if prefix else f"{pid}|{addr}"
+
+        # declarations -----------------------------------------------------
+        for d in md.decls:
+            if d.kind == "resource":
+                svc, cat = classify(d.type)
+                addr = f"{d.type}.{d.name}"
+                n = self.add_node(nid(addr), kind="resource", label=f"{d.type}.{d.name}",
+                                  rtype=d.type, rname=d.name, service=svc, category=cat,
+                                  project=pid, module=parent_id,
+                                  file=f"{self.rel(d.file)}:{d.line}")
+            elif d.kind == "data":
+                svc, cat = classify(d.type)
+                addr = f"data.{d.type}.{d.name}"
+                n = self.add_node(nid(addr), kind="data", label=f"data.{d.type}.{d.name}",
+                                  rtype=d.type, rname=d.name, service=svc, category=cat,
+                                  project=pid, module=parent_id,
+                                  file=f"{self.rel(d.file)}:{d.line}")
+            elif d.kind in ("variable", "output", "local"):
+                addr = f"{d.kind if d.kind != 'variable' else 'var'}.{d.name}"
+                n = self.add_node(nid(addr), kind=d.kind, label=addr, project=pid,
+                                  module=parent_id, file=f"{self.rel(d.file)}:{d.line}")
+            else:
+                continue
+            self.add_edge(parent_id, n, "contains")
+
+        # module calls -------------------------------------------------------
+        for call in md.calls:
+            addr = f"module.{call.name}"
+            mid = self.add_node(
+                nid(addr), kind="module", label=call.name, source=call.source,
+                project=pid, module=parent_id, repeated=call.count_expr,
+                moduledef=f"m:{self.rel(call.resolved_dir)}" if call.resolved_dir else None,
+                file=f"{self.rel(call.file)}:{call.line}",
+            )
+            self.add_edge(parent_id, mid, "contains")
+            if call.resolved_dir:
+                self.add_edge(f"m:{self.rel(call.resolved_dir)}", mid, "instantiates")
+
+        # references ---------------------------------------------------------
+        for d in md.decls:
+            if d.kind not in ("resource", "data", "output", "local"):
+                continue
+            if d.kind == "resource":
+                src_addr = f"{d.type}.{d.name}"
+            elif d.kind == "data":
+                src_addr = f"data.{d.type}.{d.name}"
+            else:
+                src_addr = f"{'output' if d.kind == 'output' else 'local'}.{d.name}"
+            self._wire(pid, md, nid, nid(src_addr), d.body, "ref")
+
+        for call in md.calls:
+            self._wire(pid, md, nid, nid(f"module.{call.name}"), call.body, "input")
+
+        # recurse -------------------------------------------------------------
+        for call in md.calls:
+            if not call.resolved_dir:
+                continue
+            child_prefix = f"{prefix}module.{call.name}."
+            self._instantiate(pid, call.resolved_dir, child_prefix,
+                              nid(f"module.{call.name}"), depth + 1)
+            # Bridge the module boundary: the child's var.<arg> depends on
+            # whatever the parent's argument expression referenced. Without
+            # this, dependency chains dead-end at every module call.
+            for arg, expr in hcl.attr_exprs(call.body):
+                if arg in ("source", "version", "count", "for_each", "providers", "depends_on"):
+                    continue
+                child_var = f"{pid}|{child_prefix}var.{arg}"
+                if child_var not in self.nodes:
+                    continue
+                self._wire(pid, md, nid, child_var, expr, "input")
+
+    def _wire(self, pid: str, md: ModuleDef, nid, src_id: str, body: str, kind: str) -> None:
+        """Turn traversals in *body* into edges leaving *src_id*."""
+        for root, parts in hcl.traversals(body, self.known_types):
+            target = None
+            if root == "var" and parts:
+                target = nid(f"var.{parts[0]}")
+            elif root == "local" and parts:
+                target = nid(f"local.{parts[0]}")
+            elif root == "module" and parts:
+                child = f"module.{parts[0]}"
+                out = nid(f"{child}.output.{parts[1]}") if len(parts) > 1 else None
+                target = out if out in self.nodes else nid(child)
+            elif root == "data" and len(parts) >= 2:
+                target = nid(f"data.{parts[0]}.{parts[1]}")
+            elif root in hcl.SCOPES:
+                continue
+            elif parts:
+                if md.find("resource", root, parts[0]):
+                    target = nid(f"{root}.{parts[0]}")
+            if target:
+                self.add_edge(src_id, target, kind)
+
+        for m in re.finditer(r"depends_on\s*=\s*\[([^\]]*)\]", body):
+            for root, parts in hcl.traversals(m.group(1), self.known_types):
+                if root == "module" and parts:
+                    self.add_edge(src_id, nid(f"module.{parts[0]}"), "depends_on")
+                elif parts and md.find("resource", root, parts[0]):
+                    self.add_edge(src_id, nid(f"{root}.{parts[0]}"), "depends_on")
+
+    def _link_remote_state(self) -> None:
+        """Resolve data.terraform_remote_state.<x> to the producing project.
+
+        No-op for estates whose projects are independent; it lights up the
+        moment someone adds a remote-state block.
+        """
+        for n in list(self.nodes.values()):
+            if n.get("kind") != "data" or n.get("rtype") != "terraform_remote_state":
+                continue
+            pid = n["project"]
+            rdir = self.roots[[f"p:{self.rel(r)}" for r in self.roots].index(pid)]
+            md = self.defs[rdir]
+            decl = md.find("data", "terraform_remote_state", n["rname"])
+            if not decl:
+                continue
+            raw = _read(decl.file)
+            block = raw[raw.find(f'"{n["rname"]}"'):]
+            m = re.search(r"(prefix|key)\s*=\s*\"([^\"]+)\"", block)
+            if not m:
+                continue
+            producer = self.backend_index.get(m.group(2).strip("/"))
+            if producer and producer != pid:
+                self.add_edge(pid, producer, "remote_state", via=n["rname"])
+                self.add_edge(n["id"], producer, "remote_state", via=n["rname"])
+
+    def _link_scripts(self) -> None:
+        """Link a project to shell/python scripts its HCL names."""
+        for s in self.scripts:
+            self.add_node(f"s:{self.rel(s)}", kind="script", label=os.path.basename(s),
+                          path=self.rel(s), ext=os.path.splitext(s)[1].lstrip("."))
+        for rdir in self.roots:
+            pid = f"p:{self.rel(rdir)}"
+            self._scripts_for(pid, rdir, set())
+
+    def _scripts_for(self, pid: str, mdir: str, seen: set[str]) -> None:
+        if mdir in seen:
+            return
+        seen.add(mdir)
+        md = self.defs[mdir]
+        for _f, _ln, val in md.strings:
+            base = os.path.basename(val.strip())
+            if not base.endswith(SCRIPT_EXT):
+                continue
+            hit = self.script_index.get(base)
+            if hit:
+                self.add_edge(pid, f"s:{self.rel(hit)}", "runs")
+        for call in md.calls:
+            if call.resolved_dir:
+                self._scripts_for(pid, call.resolved_dir, seen)
+
+
+def build(root: str) -> dict:
+    defs, roots, scripts = discover(root)
+    return GraphBuilder(root, defs, roots, scripts).build()
