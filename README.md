@@ -79,9 +79,18 @@ Secret Manager, IAM and friends — with Load Balancing correctly split out from
 Compute Engine despite the shared `google_compute_` prefix. Filter by category
 from the header.
 
-**Scripts.** `.sh` / `.py` files are inventoried, and linked to the project
-whose HCL names them (`initialization_action`, `startup-script`, `file(...)`).
-Scripts nothing references show up unlinked — often the interesting ones.
+**Scripts.** `.sh` / `.py` files are inventoried and linked to the *exact
+declaration* that names them, not merely to the project:
+
+```
+module.dataproc.google_storage_bucket_object.init_script -> scripts/dataproc_init_action.sh
+module.mig                                               -> scripts/vm_startup.sh
+```
+
+Paths are resolved relative to the module directory (`${path.module}` is
+handled), falling back to a basename match only when unambiguous. A script
+referenced from a shared module is linked once per project that uses it.
+Scripts nothing references stay unlinked — often the interesting ones.
 
 **Cross-project links.** `data "terraform_remote_state"` is resolved to the
 producing project by matching backend `prefix`/`key`. Dormant if your projects

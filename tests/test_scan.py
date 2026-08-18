@@ -138,10 +138,35 @@ class TestGraph(unittest.TestCase):
                     q.append(t)
         self.fail("no dependency path from LB backend service to the MIG health check")
 
-    def test_scripts_referenced_from_hcl_are_linked(self):
+    def test_scripts_link_to_the_declaration_that_names_them(self):
+        """Not just to the project: the edge lands on the resource or module
+        call whose HCL actually references the file."""
         runs = {(e["source"], e["target"]) for e in self.g["edges"] if e["kind"] == "runs"}
-        self.assertIn(("p:50-app-serving", "s:scripts/vm_startup.sh"), runs)
-        self.assertIn(("p:20-data-platform", "s:scripts/dataproc_init_action.sh"), runs)
+        self.assertIn(
+            ("p:20-data-platform|module.dataproc.google_storage_bucket_object.init_script",
+             "s:scripts/dataproc_init_action.sh"), runs)
+        self.assertIn(
+            ("p:30-orchestration|module.dataproc_ref.google_storage_bucket_object.init_script",
+             "s:scripts/dataproc_init_action.sh"), runs)
+        # passed as a module argument, so it attaches to the module call
+        self.assertIn(("p:50-app-serving|module.mig", "s:scripts/vm_startup.sh"), runs)
+
+    def test_unreferenced_scripts_stay_unlinked(self):
+        linked = {e["target"] for e in self.g["edges"] if e["kind"] == "runs"}
+        allscripts = {n["id"] for n in self.g["nodes"] if n["kind"] == "script"}
+        self.assertEqual(
+            {"s:scripts/bootstrap_state.sh", "s:scripts/init.sh",
+             "s:scripts/seed_db.py", "s:scripts/upload_dags.py"},
+            allscripts - linked)
+
+    def test_root_level_data_sources_are_wired_to_consumers(self):
+        deps = {(e["source"], e["target"]) for e in self.g["edges"]
+                if e["kind"] in ("ref", "input")}
+        self.assertIn(("p:30-orchestration|google_composer_environment.main",
+                       "p:30-orchestration|data.terraform_remote_state.network"), deps)
+        # and into a module argument, not just to top-level resources
+        self.assertIn(("p:30-orchestration|module.dataproc_ref.var.subnet_id",
+                       "p:30-orchestration|data.terraform_remote_state.network"), deps)
 
     def test_shared_module_blast_radius(self):
         users = {e["target"] for e in self.g["edges"]

@@ -28,6 +28,7 @@ class ModuleCall:
     name: str
     source: str
     line: int
+    end_line: int
     file: str
     body: str
     resolved_dir: str | None = None
@@ -41,6 +42,7 @@ class Decl:
     type: str
     name: str
     line: int
+    end_line: int
     file: str
     body: str = ""
 
@@ -55,6 +57,10 @@ class ModuleDef:
     errors: list[str] = field(default_factory=list)
     has_provider: bool = False
     has_backend: bool = False
+
+    def strings_in(self, file: str, lo: int, hi: int) -> list[str]:
+        """String literals declared inside one block's line span."""
+        return [v for f, ln, v in self.strings if f == file and lo <= ln <= hi]
 
     def by(self, kind: str) -> list[Decl]:
         return [d for d in self.decls if d.kind == kind]
@@ -92,23 +98,24 @@ def parse_dir(d: str) -> ModuleDef:
         for b in pf.blocks:
             raw = "\n".join(src_lines[b.line - 1: b.end_line])
             if b.type == "resource" and len(b.labels) >= 2:
-                md.decls.append(Decl("resource", b.labels[0], b.labels[1], b.line, path, b.body))
+                md.decls.append(Decl("resource", b.labels[0], b.labels[1], b.line, b.end_line, path, b.body))
             elif b.type == "data" and len(b.labels) >= 2:
-                md.decls.append(Decl("data", b.labels[0], b.labels[1], b.line, path, b.body))
+                md.decls.append(Decl("data", b.labels[0], b.labels[1], b.line, b.end_line, path, b.body))
             elif b.type == "variable" and b.labels:
-                md.decls.append(Decl("variable", "", b.labels[0], b.line, path, b.body))
+                md.decls.append(Decl("variable", "", b.labels[0], b.line, b.end_line, path, b.body))
             elif b.type == "output" and b.labels:
-                md.decls.append(Decl("output", "", b.labels[0], b.line, path, b.body))
+                md.decls.append(Decl("output", "", b.labels[0], b.line, b.end_line, path, b.body))
             elif b.type == "locals":
                 for attr in hcl.attributes(b.body):
-                    md.decls.append(Decl("local", "", attr, b.line, path, b.body))
+                    md.decls.append(Decl("local", "", attr, b.line, b.end_line, path, b.body))
             elif b.type == "provider" and b.labels:
                 md.has_provider = True
-                md.decls.append(Decl("provider", "", b.labels[0], b.line, path, b.body))
+                md.decls.append(Decl("provider", "", b.labels[0], b.line, b.end_line, path, b.body))
             elif b.type == "module" and b.labels:
                 source = _literal_attr(b.body, raw, "source") or ""
                 md.calls.append(ModuleCall(
-                    name=b.labels[0], source=source, line=b.line, file=path, body=b.body,
+                    name=b.labels[0], source=source, line=b.line, end_line=b.end_line,
+                    file=path, body=b.body,
                     count_expr=bool(re.search(r"^\s*(count|for_each)\s*=", b.body, re.M)),
                 ))
             elif b.type == "terraform":
@@ -176,7 +183,10 @@ class GraphBuilder:
         self._edge_seen: set[tuple] = set()
         self.known_types = {d.type for md in defs.values() for d in md.by("resource")} | \
                            {d.type for md in defs.values() for d in md.by("data")}
-        self.script_index = {os.path.basename(s): s for s in scripts}
+        self.script_set = set(scripts)
+        self.script_by_name: dict[str, list[str]] = {}
+        for sc in scripts:
+            self.script_by_name.setdefault(os.path.basename(sc), []).append(sc)
         # backend key -> project id, for remote-state resolution
         self.backend_index: dict[str, str] = {}
 
@@ -198,13 +208,34 @@ class GraphBuilder:
         self._edge_seen.add(key)
         self.edges.append({"source": src, "target": dst, "kind": kind, **kw})
 
+    def resolve_script(self, value: str, mdir: str) -> str | None:
+        """Map a string literal to a script on disk, or None.
+
+        Tries the literal as a path relative to the module directory first
+        (after stripping ``${path.module}`` / ``${path.root}`` prefixes), then
+        falls back to a basename match, but only when that name is unambiguous.
+        """
+        v = value.strip().strip("\"'")
+        if not v.endswith(SCRIPT_EXT):
+            return None
+        cleaned = re.sub(r"\$\{\s*path\.(module|root|cwd)\s*\}/?", "", v).lstrip("/")
+        for base in (mdir, self.root):
+            cand = os.path.normpath(os.path.join(base, cleaned))
+            if cand in self.script_set:
+                return cand
+        name = os.path.basename(cleaned)
+        hits = self.script_by_name.get(name, [])
+        return hits[0] if len(hits) == 1 else None
+
     # -- build -------------------------------------------------------------
     def build(self) -> dict:
+        for sc in self.scripts:
+            self.add_node(f"s:{self.rel(sc)}", kind="script", label=os.path.basename(sc),
+                          path=self.rel(sc), ext=os.path.splitext(sc)[1].lstrip("."))
         self._add_module_defs()
         for rd in self.roots:
             self._add_project(rd)
         self._link_remote_state()
-        self._link_scripts()
         return {
             "schema": 1,
             "root": self.root,
@@ -273,6 +304,18 @@ class GraphBuilder:
                 continue
             self.add_edge(parent_id, n, "contains")
 
+        # scripts named inside a declaration -----------------------------
+        for d in md.decls:
+            if d.kind not in ("resource", "data", "local", "output"):
+                continue
+            addr = (f"{d.type}.{d.name}" if d.kind == "resource" else
+                    f"data.{d.type}.{d.name}" if d.kind == "data" else
+                    f"{'output' if d.kind == 'output' else 'local'}.{d.name}")
+            for val in md.strings_in(d.file, d.line, d.end_line):
+                hit = self.resolve_script(val, mdir)
+                if hit:
+                    self.add_edge(nid(addr), f"s:{self.rel(hit)}", "runs")
+
         # module calls -------------------------------------------------------
         for call in md.calls:
             addr = f"module.{call.name}"
@@ -283,6 +326,10 @@ class GraphBuilder:
                 file=f"{self.rel(call.file)}:{call.line}",
             )
             self.add_edge(parent_id, mid, "contains")
+            for val in md.strings_in(call.file, call.line, call.end_line):
+                hit = self.resolve_script(val, mdir)
+                if hit:
+                    self.add_edge(mid, f"s:{self.rel(hit)}", "runs")
             if call.resolved_dir:
                 self.add_edge(f"m:{self.rel(call.resolved_dir)}", mid, "instantiates")
 
@@ -372,32 +419,6 @@ class GraphBuilder:
             if producer and producer != pid:
                 self.add_edge(pid, producer, "remote_state", via=n["rname"])
                 self.add_edge(n["id"], producer, "remote_state", via=n["rname"])
-
-    def _link_scripts(self) -> None:
-        """Link a project to shell/python scripts its HCL names."""
-        for s in self.scripts:
-            self.add_node(f"s:{self.rel(s)}", kind="script", label=os.path.basename(s),
-                          path=self.rel(s), ext=os.path.splitext(s)[1].lstrip("."))
-        for rdir in self.roots:
-            pid = f"p:{self.rel(rdir)}"
-            self._scripts_for(pid, rdir, set())
-
-    def _scripts_for(self, pid: str, mdir: str, seen: set[str]) -> None:
-        if mdir in seen:
-            return
-        seen.add(mdir)
-        md = self.defs[mdir]
-        for _f, _ln, val in md.strings:
-            base = os.path.basename(val.strip())
-            if not base.endswith(SCRIPT_EXT):
-                continue
-            hit = self.script_index.get(base)
-            if hit:
-                self.add_edge(pid, f"s:{self.rel(hit)}", "runs")
-        for call in md.calls:
-            if call.resolved_dir:
-                self._scripts_for(pid, call.resolved_dir, seen)
-
 
 def build(root: str) -> dict:
     defs, roots, scripts = discover(root)
