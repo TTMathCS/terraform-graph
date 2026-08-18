@@ -1,8 +1,11 @@
 __pycache__/
 *.pyc
-*.html
-!examples/**/*.html
 .terraform/
 *.tfstate
 *.tfstate.*
+
+# generated reports, but never the UI template that ships with the package
+/*.html
+/*.json
+tfgraph.html
 tfgraph.json

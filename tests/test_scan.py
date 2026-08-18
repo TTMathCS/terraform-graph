@@ -188,6 +188,15 @@ class TestGraph(unittest.TestCase):
 
 
 class TestRender(unittest.TestCase):
+    def test_template_ships_with_the_package(self):
+        """The UI lives in template.html; render.py is useless without it."""
+        from tfgraph import render as R
+        self.assertTrue(os.path.exists(R.TEMPLATE_PATH), R.TEMPLATE_PATH)
+        tpl = R.load_template()
+        self.assertIn("__DATA__", tpl)
+        self.assertIn("__TITLE__", tpl)
+        self.assertNotIn("<!doctype", tpl.lower())  # fragment, wrapped by the browser
+
     def test_html_is_self_contained(self):
         html = render(build(FIXTURE), "test")
         self.assertNotIn('src="http', html)

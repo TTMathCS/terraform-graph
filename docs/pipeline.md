@@ -32,7 +32,7 @@ flowchart TD
     M --> O["<b>4. LINK</b><br/>_link_remote_state()<br/>cross-project edges"]
     O --> P["<b>graph dict</b><br/>nodes + edges + diagnostics"]
 
-    P --> Q["<b>5. RENDER</b><br/>render.py · render()<br/>inline JSON into the template"]
+    P --> Q["<b>5. RENDER</b><br/>render.py · render()<br/>inline JSON into template.html"]
     Q --> R["<b>infra.html</b><br/>one self-contained file"]
     P -.->|"--json"| S["<b>infra.json</b><br/>the IR"]
 ```
@@ -154,11 +154,13 @@ The output of stage 4 is a plain dict:
 
 This is the actual product. Everything downstream is a renderer over it.
 
-### 5. Render — [`render.py:671`](../tfgraph/render.py) `render()`
+### 5. Render — [`render.py:24`](../tfgraph/render.py) `render()`
 
-18 lines of Python. It JSON-encodes the graph, escapes `</` so the payload
-cannot break out of its `<script>` tag, and substitutes it into a template
-holding 656 lines of HTML, CSS and hand-written SVG JavaScript.
+JSON-encodes the graph, escapes `</` so the payload cannot break out of its
+`<script>` tag, and substitutes it into
+[`tfgraph/template.html`](../tfgraph/template.html) — 656 lines of HTML, CSS
+and hand-written SVG JavaScript in a real `.html` file, so editors highlight
+and lint it. `render.py` itself is 27 lines and does nothing else.
 
 No CDN, no framework, no build step. The browser does the layout at open time.
 
