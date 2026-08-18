@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import hcl
-from .gcp import classify
+from .services import classify
 
 TF_SKIP_DIRS = {".terraform", ".git", ".idea", ".vscode", "node_modules", "__pycache__", ".venv"}
 SCRIPT_EXT = (".sh", ".bash", ".py", ".ps1")

@@ -17,7 +17,7 @@ from collections import deque
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tfgraph import hcl                                    # noqa: E402
-from tfgraph.gcp import classify                           # noqa: E402
+from tfgraph.services import classify           # noqa: E402
 from tfgraph.render import render                          # noqa: E402
 from tfgraph.scan import build, discover                   # noqa: E402
 
@@ -204,6 +204,55 @@ class TestGraph(unittest.TestCase):
         for e in self.g["edges"]:
             self.assertIn(e["source"], self.ids)
             self.assertIn(e["target"], self.ids)
+
+
+class TestNonGcpProviders(unittest.TestCase):
+    """Nothing here is GCP-specific: other providers must work today, and an
+    unknown provider must still land somewhere sensible."""
+
+    MIXED = os.path.join(os.path.dirname(FIXTURE), "mixed-providers")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.g = build(cls.MIXED)
+        cls.byid = {n["id"]: n for n in cls.g["nodes"]}
+
+    def test_non_gcp_resources_are_not_dropped(self):
+        types = {n["rtype"] for n in self.g["nodes"] if n["kind"] == "resource"}
+        for t in ("aws_s3_bucket", "aws_rds_cluster", "kubernetes_deployment",
+                  "helm_release", "datadog_monitor", "cloudflare_record"):
+            self.assertIn(t, types, t)
+
+    def test_references_resolve_between_non_gcp_resources(self):
+        refs = {(self.byid[e["source"]].get("rtype"), self.byid[e["target"]].get("rtype"))
+                for e in self.g["edges"] if e["kind"] == "ref"
+                and e["source"] in self.byid and e["target"] in self.byid}
+        self.assertIn(("aws_s3_bucket_replication_configuration", "aws_iam_role"), refs)
+        self.assertIn(("kubernetes_deployment", "kubernetes_namespace"), refs)
+        self.assertIn(("datadog_monitor", "kubernetes_deployment"), refs)  # across providers
+
+    def test_named_rules_beat_the_generic_fallback(self):
+        self.assertEqual(("EC2", "compute"), classify("aws_instance"))
+        self.assertEqual(("Elastic Load Balancing", "network"), classify("aws_lb"))
+        self.assertEqual(("Databases", "database"), classify("azurerm_mssql_database"))
+        self.assertEqual(("Identity & Key Vault", "security"), classify("azurerm_key_vault"))
+
+    def test_unknown_providers_still_get_a_category_from_keywords(self):
+        """A provider nobody anticipated should not land in a grey bucket."""
+        self.assertEqual("storage", classify("somevendor_object_bucket")[1])
+        self.assertEqual("database", classify("snowflake_table")[1])
+        self.assertEqual("network", classify("cloudflare_record")[1])
+        self.assertEqual("security", classify("okta_app_oauth")[1])
+        self.assertEqual("observability", classify("newrelic_alert_policy")[1])
+
+    def test_provider_names_are_prettified(self):
+        self.assertEqual("MongoDB Atlas", classify("mongodbatlas_project")[0])
+        self.assertEqual("GitHub", classify("github_repository")[0])
+
+    def test_truly_unclassifiable_falls_back_honestly(self):
+        svc, cat = classify("someprovider_widget")
+        self.assertEqual("Someprovider", svc)
+        self.assertEqual("other", cat)
 
 
 class TestRender(unittest.TestCase):

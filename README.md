@@ -83,11 +83,28 @@ module.lb.module.backend.google_compute_backend_service.this
 **Shared-module blast radius.** Even when projects share no state, they share
 code. Select a shared module to see which projects break if you change it.
 
-**GCP services.** `google_*` types are mapped to Dataproc, Cloud Composer,
-Cloud SQL, Compute Engine, Cloud Load Balancing, Cloud Storage, BigQuery, VPC,
-Secret Manager, IAM and friends — with Load Balancing correctly split out from
-Compute Engine despite the shared `google_compute_` prefix. Filter by category
-from the header.
+**Any provider, not just GCP.** Classification has three tiers:
+
+1. **Named rules** — GCP in most detail (Dataproc, Composer, Cloud SQL, Compute
+   Engine, Cloud Load Balancing correctly split from Compute despite the shared
+   `google_compute_` prefix), plus AWS and Azure.
+2. **Keyword inference** for everything else, so a provider nobody anticipated
+   still gets a real category: `snowflake_table` → database,
+   `cloudflare_record` → network, `okta_app_oauth` → security.
+3. **Provider name** as the label, prettified (`mongodbatlas` → MongoDB Atlas).
+
+**Nothing is ever dropped.** An unrecognised resource is still a node with all
+its dependencies; classification only affects the label, colour and filter.
+References resolve across providers too — a `datadog_monitor` referencing a
+`kubernetes_deployment` is an edge like any other. See
+[`examples/mixed-providers`](examples/mixed-providers).
+
+**Crowded levels stay readable.** Past 28 siblings a level collapses into one
+bucket per service (`Cloud Storage (180)`), which you open like any other node;
+toggle it off in the header. Inside a bucket, wide layers wrap into
+sub-columns rather than one endless strip — 180 peer resources lay out in
+3586×904px instead of 250×11860px — and fit-to-view never zooms below a
+legible floor, so you pan instead of squinting.
 
 **Scripts.** `.sh` / `.py` files are inventoried and linked to the *exact
 declaration* that names them, not merely to the project:
@@ -178,8 +195,9 @@ screen.
 python3 -m unittest discover -s tests -v
 ```
 
-22 tests over `examples/gcp-estate`, a fixture of 6 root projects, 11 shared
-modules nested three deep, and 6 scripts.
+32 tests over two fixtures: `examples/gcp-estate` (6 root projects, 11 shared
+modules nested three deep, 6 scripts) and `examples/mixed-providers` (GCP,
+AWS, Kubernetes, Helm, Datadog and Cloudflare in one project).
 
 ## Documents
 

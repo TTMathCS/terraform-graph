@@ -24,7 +24,7 @@ flowchart TD
     H --> I["<b>3. BUILD</b><br/>scan.py · GraphBuilder"]
     I --> J["_add_module_defs()<br/>one node per shared module dir"]
     J --> K["_add_project() → _instantiate()<br/>recurse the module tree"]
-    K --> L["<b>gcp.py</b> · classify()<br/>type → service + category"]
+    K --> L["<b>services.py</b> · classify()<br/>type → service + category"]
     K --> M["_wire() → <b>hcl.py</b> · traversals()<br/>references become edges"]
     K --> N["resolve_script()<br/>attach .sh / .py files"]
     K -.->|"child module"| K
@@ -115,7 +115,7 @@ Depth is capped at `MAX_MODULE_DEPTH = 12` so a cyclic source can't hang it.
 
 Inside each instance, in order:
 
-1. declarations become nodes; `gcp.py:68` `classify()` assigns service + category
+1. declarations become nodes; `services.py` `classify()` assigns service + category
 2. string literals in each block's line span go to `resolve_script()` — a
    script reference attaches to *that* resource, not to the project
 3. `_wire()` turns references into edges
@@ -182,6 +182,7 @@ No CDN, no framework, no build step. The browser does the layout at open time.
 | `resource`, `data` | a declaration inside some instance |
 | `variable`, `output`, `local` | plumbing — in the graph, hidden from the canvas |
 | `script` | a `.sh` / `.py` file |
+| `group` | a synthetic service bucket, created in the browser when a level exceeds 28 siblings |
 
 | Edge | Meaning |
 |---|---|

@@ -191,38 +191,96 @@ const KIND_LABEL = {project:'project', module:'module', resource:'resource', dat
 const PLUMBING = ['variable','output','local'];
 
 /* ---------- scope contents ---------- */
-function scopeChildren() {
-  if (scope === null) {
+/* Past this many siblings a level stops being readable however it is laid
+   out, so it collapses into one bucket per service, which you open like any
+   other node. */
+const GROUP_THRESHOLD = 28;
+let grouping = true;
+const synth = new Map();          /* id -> synthetic bucket node */
+
+function isGroup(id) { return typeof id === 'string' && id.startsWith('g:'); }
+function node(id) { return synth.get(id) || N.get(id); }
+
+function rawChildren(sc) {
+  if (sc === null) {
     return ROOTS.map(n => n.id).concat(MODDEFS.map(n => n.id), SCRIPTS.map(n => n.id));
   }
-  return (kids.get(scope) || []).filter(id => {
+  if (isGroup(sc)) return synth.get(sc).members.slice();
+  return (kids.get(sc) || []).filter(id => {
     const n = N.get(id);
     return n && !PLUMBING.includes(n.kind);
   });
 }
-function visibleNodes() {
-  return scopeChildren().filter(id => {
+function scopeChildren() { return rawChildren(scope); }
+
+function bucketKey(n) {
+  if (n.kind === 'module') return 'Modules';
+  if (n.kind === 'script') return 'Scripts';
+  if (n.kind === 'project') return 'Projects';
+  if (n.kind === 'moduledef') return 'Shared modules';
+  return n.service || n.rtype || 'Other';
+}
+
+/* The set of nodes actually drawn, plus a map from any real node to whatever
+   currently represents it on screen (itself, an ancestor, or a bucket). */
+function currentView() {
+  const kept = scopeChildren().filter(id => {
     const n = N.get(id);
     return n && !(n.category && hidden.has(n.category));
   });
+  const crowded = grouping && !isGroup(scope) && kept.length > GROUP_THRESHOLD;
+  if (!crowded) {
+    const set = new Set(kept);
+    return {ids: kept, set, memberOf: null, grouped: false};
+  }
+  const buckets = new Map();
+  for (const id of kept) {
+    const k = bucketKey(N.get(id));
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push(id);
+  }
+  const ids = [], memberOf = new Map();
+  for (const [k, members] of [...buckets].sort((a, b) => b[1].length - a[1].length)) {
+    const gid = 'g:' + (scope === null ? '~' : scope) + '::' + k;
+    const first = N.get(members[0]);
+    synth.set(gid, {id: gid, kind: 'group', label: k, count: members.length,
+                    members, category: first.category, service: k, parentScope: scope});
+    ids.push(gid);
+    for (const m of members) memberOf.set(m, gid);
+  }
+  return {ids, set: new Set(ids), memberOf, grouped: true};
 }
+
 /* roll dependency edges up to the current level, keeping a multiplicity count */
-function visibleEdges(ids) {
-  const set = new Set(ids), agg = new Map();
+function visibleEdges(view) {
+  const agg = new Map();
+  const lift = id => {
+    if (view.memberOf) {
+      let cur = id;
+      while (cur != null) {
+        if (view.memberOf.has(cur)) return view.memberOf.get(cur);
+        cur = parent.get(cur);
+      }
+      return null;
+    }
+    return liftTo(id, view.set);
+  };
   for (const e of DATA.edges) {
     if (HIER.includes(e.kind)) continue;
-    const a = liftTo(e.source, set), b = liftTo(e.target, set);
+    const a = lift(e.source), b = lift(e.target);
     if (!a || !b || a === b) continue;
     const key = a + ' ' + b;
     const cur = agg.get(key);
     if (cur) { cur.n++; if (e.kind !== 'ref') cur.kind = e.kind; }
-    else agg.set(key, {source:a, target:b, kind:e.kind, n:1});
+    else agg.set(key, {source: a, target: b, kind: e.kind, n: 1});
   }
-  return [...agg.values()];
+  return {edges: [...agg.values()], lift};
 }
 
 /* ---------- layout ---------- */
 const BW = 250, BH = 46, GX = 96, GY = 20;
+/* below this, 12px labels stop being legible - pan rather than shrink */
+const MIN_FIT_ZOOM = 0.42;
 
 /* The estate is a set of peers, not a pipeline: a layered DAG would stack
    independent projects into one column. Lay each kind out as its own grid. */
@@ -305,18 +363,31 @@ function layoutLayered(ids, edges) {
       arr.forEach((id, i) => order.set(id, i));
     }
   }
+  /* A layer with 100 peers must not become a 6000px strip: wrap it into
+     sub-columns, which is safe because everything in a layer is at the same
+     dependency depth. */
+  const ROW_CAP = 14, SUBGX = 28;
   const pos = new Map();
-  const maxRows = Math.max(1, ...colKeys.map(L => cols.get(L).length));
+  const rowsIn = L => Math.min(ROW_CAP, cols.get(L).length);
+  const maxRows = Math.max(1, ...colKeys.map(rowsIn));
+  let x = 0;
   for (const L of colKeys) {
     const arr = cols.get(L);
-    const off = (maxRows - arr.length) * (BH + GY) / 2;
-    arr.forEach((id, i) => pos.set(id, {x: L * (BW + GX), y: off + i * (BH + GY)}));
+    const subs = Math.ceil(arr.length / ROW_CAP);
+    const rows = rowsIn(L);
+    const off = (maxRows - rows) * (BH + GY) / 2;
+    arr.forEach((id, i) => pos.set(id, {
+      x: x + Math.floor(i / ROW_CAP) * (BW + SUBGX),
+      y: off + (i % ROW_CAP) * (BH + GY),
+    }));
+    x += subs * (BW + SUBGX) - SUBGX + GX;
   }
   return {pos, headings: []};
 }
 
 function layout(ids, edges) {
-  return scope === null ? layoutSections(ids) : layoutLayered(ids, edges);
+  return (scope === null && !ids.some(isGroup)) ? layoutSections(ids)
+                                               : layoutLayered(ids, edges);
 }
 
 /* ---------- render ---------- */
@@ -332,6 +403,7 @@ function trunc(s, n) { s = String(s == null ? '' : s); return s.length > n ? s.s
 const PREFIXES = ['google-beta_','google_','azurerm_','azuread_','aws_','kubernetes_',
   'helm_','random_','null_','tls_','time_','local_','external_','archive_','docker_'];
 function shortLabel(n) {
+  if (n.kind === 'group') return n.label + '  (' + n.count + ')';
   if ((n.kind === 'resource' || n.kind === 'data') && n.rname) {
     let t = n.rtype;
     for (const p of PREFIXES) if (t.startsWith(p)) { t = t.slice(p.length); break; }
@@ -340,6 +412,7 @@ function shortLabel(n) {
   return n.label;
 }
 function subLabel(n) {
+  if (n.kind === 'group') return 'grouped - open to expand';
   if (n.kind === 'resource' || n.kind === 'data') return n.service || n.rtype;
   if (n.kind === 'project') return (descendants(n.id).size - 1) + ' objects';
   if (n.kind === 'module') {
@@ -351,6 +424,7 @@ function subLabel(n) {
   return KIND_LABEL[n.kind] || n.kind;
 }
 function catColor(n) {
+  if (n.kind === 'group') return 'var(--' + (n.category || 'other') + ')';
   if (n.kind === 'project') return 'var(--accent)';
   if (n.kind === 'moduledef') return 'var(--data)';
   if (n.kind === 'script') return 'var(--observability)';
@@ -358,14 +432,21 @@ function catColor(n) {
   return 'var(--' + (n.category || 'other') + ')';
 }
 function hasKids(id) {
+  if (isGroup(id)) return true;
   return (kids.get(id) || []).some(k => !PLUMBING.includes(N.get(k).kind));
+}
+/* Esc and the breadcrumb walk up through buckets too. */
+function parentOf(id) {
+  return isGroup(id) ? synth.get(id).parentScope : (parent.get(id) === undefined ? null : parent.get(id));
 }
 
 function draw() {
   eg.textContent = ''; ng.textContent = '';
-  const ids = visibleNodes();
-  const idSet = new Set(ids);
-  const edges = visibleEdges(ids);
+  const view_ = currentView();
+  const ids = view_.ids;
+  const idSet = view_.set;
+  const ve = visibleEdges(view_);
+  const edges = ve.edges;
   const lay = layout(ids, edges);
   positions = lay.pos;
   for (const h of lay.headings) {
@@ -374,7 +455,7 @@ function draw() {
     ng.appendChild(t);
   }
 
-  const anchor = selected ? liftTo(selected, idSet) : null;
+  const anchor = selected ? ve.lift(selected) : null;
   const hotN = new Set(), hotE = new Set();
   if (anchor) {
     hotN.add(anchor);
@@ -393,7 +474,7 @@ function draw() {
     eg.appendChild(p);
   }
   for (const id of ids) {
-    const n = N.get(id), p = positions.get(id);
+    const n = node(id), p = positions.get(id);
     const isSel = anchor === id;
     let cls = 'node';
     if (isSel) cls += ' sel';
@@ -427,7 +508,7 @@ function draw() {
 function apply() { vp.setAttribute('transform', 'translate(' + view.x + ',' + view.y + ') scale(' + view.k + ')'); }
 
 function fit() {
-  const ids = visibleNodes();
+  const ids = currentView().ids;
   if (!ids.length) { view = {x: 60, y: 40, k: 1}; apply(); return; }
   let X = Infinity, Y = Infinity, X2 = -Infinity, Y2 = -Infinity;
   for (const id of ids) {
@@ -437,7 +518,7 @@ function fit() {
   }
   const r = svg.getBoundingClientRect();
   const k = Math.min(1.05, (r.width - 70) / Math.max(1, X2 - X), (r.height - 70) / Math.max(1, Y2 - Y));
-  view.k = Math.max(0.12, k);
+  view.k = Math.max(MIN_FIT_ZOOM, k);
   view.x = (r.width - (X2 - X) * view.k) / 2 - X * view.k;
   view.y = (r.height - (Y2 - Y) * view.k) / 2 - Y * view.k;
   apply();
@@ -452,12 +533,15 @@ function reveal(id) {
   scope = chain.length ? chain[chain.length - 1] : null;
   selected = id;
   for (const a of chain) open.add(a);
+  /* if that level is bucketed, descend into the bucket holding the target */
+  const v = currentView();
+  if (v.memberOf && v.memberOf.has(id)) scope = v.memberOf.get(id);
   draw(); fit(); crumbs(); tree(); detail();
 }
 function crumbs() {
   const c = document.getElementById('crumbs'); c.textContent = '';
   const chain = []; let cur = scope;
-  while (cur != null) { chain.unshift(cur); cur = parent.get(cur); }
+  while (cur != null) { chain.unshift(cur); cur = parentOf(cur); }
   const mk = (label, fn, isCur) => {
     const a = document.createElement(isCur ? 'span' : 'a');
     a.textContent = label;
@@ -469,7 +553,7 @@ function crumbs() {
     const s = document.createElement('span'); s.className = 'sep'; s.textContent = '/';
     c.appendChild(s);
     const id = chain[i];
-    c.appendChild(mk(N.get(id).label, () => enter(id), i === chain.length - 1));
+    c.appendChild(mk(node(id).label, () => enter(id), i === chain.length - 1));
   }
 }
 
@@ -526,7 +610,23 @@ function detail() {
     }
     return;
   }
-  const n = N.get(selected);
+  const n = node(selected);
+  if (n && n.kind === 'group') {
+    const gh = document.createElement('h3'); gh.textContent = n.label;
+    const gs = document.createElement('div'); gs.className = 'addr';
+    gs.textContent = n.count + ' items, grouped because this level is crowded';
+    d.appendChild(gh); d.appendChild(gs);
+    h2('Contents');
+    const ul = document.createElement('ul'); ul.className = 'lst';
+    for (const m of n.members.slice(0, 200)) {
+      const li = document.createElement('li');
+      li.textContent = shortLabel(N.get(m));
+      li.onclick = () => reveal(m);
+      ul.appendChild(li);
+    }
+    d.appendChild(ul);
+    return;
+  }
   const h3 = document.createElement('h3'); h3.textContent = shortLabel(n);
   const ad = document.createElement('div'); ad.className = 'addr';
   ad.textContent = n.path || (selected.indexOf('|') >= 0 ? selected.split('|')[1] : selected);
@@ -628,6 +728,17 @@ function highlightHcl(code) {
 /* ---------- filters, search, pan/zoom ---------- */
 function filters() {
   const f = document.getElementById('filters');
+  const g = document.createElement('span');
+  g.className = 'chip on'; g.textContent = 'group crowded levels';
+  g.title = 'Collapse a level into one bucket per service once it exceeds '
+          + GROUP_THRESHOLD + ' items';
+  g.onclick = () => {
+    grouping = !grouping;
+    g.classList.toggle('on', grouping);
+    scope = isGroup(scope) ? synth.get(scope).parentScope : scope;
+    draw(); fit(); crumbs();
+  };
+  f.appendChild(g);
   const present = new Set(DATA.nodes.map(n => n.category).filter(Boolean));
   for (const c of CATS) {
     if (!present.has(c)) continue;
@@ -698,7 +809,7 @@ svg.addEventListener('wheel', e => {
 svg.addEventListener('click', () => { if (selected) { selected = null; draw(); detail(); tree(); } });
 document.addEventListener('keydown', e => {
   const typing = /input|textarea/i.test(e.target.tagName);
-  if (e.key === 'Escape' && scope !== null) enter(parent.get(scope) === undefined ? null : parent.get(scope));
+  if (e.key === 'Escape' && scope !== null) enter(parentOf(scope));
   if (e.key === 'f' && !typing) fit();
   if (e.key === '/' && !typing) { e.preventDefault(); searchBox.focus(); }
 });
