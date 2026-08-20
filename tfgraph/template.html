@@ -117,6 +117,27 @@ pre.src .n{color:var(--database)}
 #results div.hit{padding:6px 11px;cursor:pointer;font-size:12px;border-bottom:1px solid var(--line)}
 #results div.hit:hover{background:var(--accent-soft)}
 #results .sub{color:var(--muted);font-size:10.5px;font-family:ui-monospace,Menlo,monospace}
+.tools{display:flex;gap:5px;margin-left:auto}
+.tools button{font:inherit;font-size:11px;padding:3px 9px;border-radius:6px;
+  border:1px solid var(--line);background:var(--panel);color:var(--muted);cursor:pointer}
+.tools button:hover{color:var(--accent);border-color:var(--accent)}
+#overlay{position:fixed;inset:0;background:rgba(10,14,20,.45);z-index:40;
+  display:flex;align-items:center;justify-content:center;padding:24px}
+#overlay[hidden]{display:none}
+#sheet{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+  box-shadow:var(--shadow);padding:20px 22px;max-width:560px;max-height:80vh;overflow:auto}
+#sheet h3{margin:0 0 12px;font-size:14px}
+#sheet table{border-collapse:collapse;font-size:12px;width:100%}
+#sheet td{padding:4px 10px 4px 0;vertical-align:middle}
+#sheet td:first-child{white-space:nowrap;color:var(--muted)}
+#sheet kbd{font:11px ui-monospace,Menlo,monospace;border:1px solid var(--line);
+  border-bottom-width:2px;border-radius:4px;padding:1px 5px;background:var(--bg)}
+#sheet .swatch{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:7px;
+  vertical-align:-1px}
+#sheet svg{vertical-align:middle}
+#sheet .close{float:right;cursor:pointer;color:var(--muted);border:0;background:none;font-size:16px}
+.banner{display:flex;gap:8px;align-items:center;padding:6px 14px;font-size:11.5px;
+  background:var(--accent-soft);color:var(--accent);border-bottom:1px solid var(--line)}
 @media (max-width:1240px){#tree{width:230px}#detail{width:300px}}
 </style>
 
@@ -125,18 +146,37 @@ pre.src .n{color:var(--database)}
     <h1>__TITLE__ <span id="stat"></span></h1>
     <input id="search" placeholder="Search resources, modules, scripts..." autocomplete="off">
     <div class="chips" id="filters"></div>
+    <div class="tools">
+      <button id="btn-legend" title="What the colours and line styles mean">legend</button>
+      <button id="btn-theme" title="Light / dark / follow system">theme</button>
+      <button id="btn-help" title="Keyboard shortcuts (?)">?</button>
+    </div>
   </header>
+  <div id="notice"></div>
   <main>
     <aside id="tree"></aside>
     <section id="canvas">
       <nav id="crumbs"></nav>
-      <svg id="svg"><g id="vp"><g id="eg"></g><g id="ng"></g></g></svg>
+      <svg id="svg">
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6"
+                  markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,1 L9,5 L0,9 z" fill="var(--edge)"/>
+          </marker>
+          <marker id="ah-hot" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6"
+                  markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,1 L9,5 L0,9 z" fill="var(--accent)"/>
+          </marker>
+        </defs>
+        <g id="vp"><g id="eg"></g><g id="ng"></g></g>
+      </svg>
       <div class="hint">drag to pan / scroll to zoom / double-click a module to drill in / Esc to go up</div>
     </section>
     <aside id="detail"></aside>
   </main>
 </div>
 <div id="results"></div>
+<div id="overlay" hidden><div id="sheet"></div></div>
 
 <script id="data" type="application/json">__DATA__</script>
 <script>
@@ -466,10 +506,14 @@ function draw() {
   for (const e of edges) {
     const a = positions.get(e.source), b = positions.get(e.target);
     if (!a || !b) continue;
-    const x1 = a.x + BW, y1 = a.y + BH / 2, x2 = b.x, y2 = b.y + BH / 2, mx = (x1 + x2) / 2;
+    const x1 = a.x + BW, y1 = a.y + BH / 2, x2 = b.x - 9, y2 = b.y + BH / 2, mx = (x1 + x2) / 2;
     const cls = 'edge ' + e.kind +
       (anchor ? (hotE.has(e) ? ' hot' : ' dim') : (scope === null ? ' faint' : ''));
-    const p = el('path', {d: 'M' + x1 + ',' + y1 + ' C' + mx + ',' + y1 + ' ' + mx + ',' + y2 + ' ' + x2 + ',' + y2, class: cls});
+    const p = el('path', {
+      d: 'M' + x1 + ',' + y1 + ' C' + mx + ',' + y1 + ' ' + mx + ',' + y2 + ' ' + x2 + ',' + y2,
+      class: cls,
+      'marker-end': anchor && hotE.has(e) ? 'url(#ah-hot)' : 'url(#ah)',
+    });
     const t = el('title'); t.textContent = e.kind + ' x' + e.n; p.appendChild(t);
     eg.appendChild(p);
   }
@@ -525,8 +569,8 @@ function fit() {
 }
 
 /* ---------- navigation ---------- */
-function enter(id) { scope = id; selected = null; draw(); fit(); crumbs(); tree(); detail(); }
-function select(id) { selected = id; draw(); detail(); tree(); }
+function enter(id) { scope = id; selected = null; draw(); fit(); crumbs(); tree(); detail(); writeHash(); }
+function select(id) { selected = id; draw(); detail(); tree(); writeHash(); }
 function reveal(id) {
   const chain = []; let c = parent.get(id);
   while (c != null) { chain.unshift(c); c = parent.get(c); }
@@ -536,7 +580,7 @@ function reveal(id) {
   /* if that level is bucketed, descend into the bucket holding the target */
   const v = currentView();
   if (v.memberOf && v.memberOf.has(id)) scope = v.memberOf.get(id);
-  draw(); fit(); crumbs(); tree(); detail();
+  draw(); fit(); crumbs(); tree(); detail(); writeHash();
 }
 function crumbs() {
   const c = document.getElementById('crumbs'); c.textContent = '';
@@ -811,8 +855,157 @@ document.addEventListener('keydown', e => {
   const typing = /input|textarea/i.test(e.target.tagName);
   if (e.key === 'Escape' && scope !== null) enter(parentOf(scope));
   if (e.key === 'f' && !typing) fit();
+  if (e.key === 'g' && !typing) document.querySelector('#filters .chip').click();
+  if (e.key === 't' && !typing) document.getElementById('btn-theme').click();
+  if (e.key === '?' && !typing) { e.preventDefault(); showHelp(); }
+  if (e.key === 'Escape' && !overlay.hidden) { overlay.hidden = true; }
   if (e.key === '/' && !typing) { e.preventDefault(); searchBox.focus(); }
 });
 
+/* ---------- theme, legend, help, deep links ---------- */
+const THEMES = ['system', 'light', 'dark'];
+let themeIx = 0;
+try { themeIx = Math.max(0, THEMES.indexOf(localStorage.getItem('tfgraph-theme') || 'system')); } catch (e) {}
+function applyTheme() {
+  const t = THEMES[themeIx];
+  if (t === 'system') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', t);
+  document.getElementById('btn-theme').textContent = t;
+  try { localStorage.setItem('tfgraph-theme', t); } catch (e) {}
+}
+document.getElementById('btn-theme').onclick = () => {
+  themeIx = (themeIx + 1) % THEMES.length; applyTheme();
+};
+applyTheme();
+
+const overlay = document.getElementById('overlay'), sheet = document.getElementById('sheet');
+overlay.onclick = e => { if (e.target === overlay) overlay.hidden = true; };
+function showSheet(build) {
+  sheet.textContent = '';
+  const x = document.createElement('button'); x.className = 'close'; x.textContent = '\u00d7';
+  x.onclick = () => { overlay.hidden = true; };
+  sheet.appendChild(x);
+  build(sheet);
+  overlay.hidden = false;
+}
+function edgeSample(cls) {
+  const s = document.createElementNS(SVGNS, 'svg');
+  s.setAttribute('width', 54); s.setAttribute('height', 12);
+  const p = el('path', {d: 'M2,6 L44,6', class: 'edge ' + cls, 'marker-end': 'url(#ah)'});
+  s.appendChild(p);
+  return s;
+}
+const EDGE_LEGEND = [
+  ['ref', 'one object references another'],
+  ['input', 'a value passed into a module call'],
+  ['depends_on', 'an explicit depends_on'],
+  ['instantiates', 'a shared module used at this call site'],
+  ['runs', 'a resource that runs this script'],
+  ['remote_state', 'a cross-project terraform_remote_state link'],
+];
+document.getElementById('btn-legend').onclick = () => showSheet(d => {
+  const h = document.createElement('h3'); h.textContent = 'Legend'; d.appendChild(h);
+  const t = document.createElement('table');
+  const row = (a, b) => {
+    const tr = document.createElement('tr');
+    const td1 = document.createElement('td'), td2 = document.createElement('td');
+    (typeof a === 'string') ? td1.innerHTML = a : td1.appendChild(a);
+    td2.textContent = b; tr.append(td1, td2); t.appendChild(tr);
+  };
+  const head = txt => {
+    const tr = document.createElement('tr'), td = document.createElement('td');
+    td.colSpan = 2; td.style.paddingTop = '12px'; td.style.fontWeight = '700';
+    td.style.color = 'var(--ink)'; td.textContent = txt; tr.appendChild(td); t.appendChild(tr);
+  };
+  head('Node colour = category');
+  const present = [...new Set(DATA.nodes.map(n => n.category).filter(Boolean))];
+  for (const c of CATS) if (present.includes(c))
+    row('<span class="swatch" style="background:var(--' + c + ')"></span>' + c,
+        [...new Set(DATA.nodes.filter(n => n.category === c).map(n => n.service))]
+          .filter(Boolean).slice(0, 4).join(', '));
+  head('Node shape');
+  row('<span class="swatch" style="background:var(--accent)"></span>project', 'a Terraform root module');
+  row('<span class="swatch" style="background:var(--platform)"></span>module', 'a module call - double-click to open');
+  row('<span class="swatch" style="background:var(--data)"></span>shared module', 'a module directory, reused across projects');
+  row('<span class="swatch" style="background:var(--observability)"></span>script', 'a .sh / .py file');
+  head('Edge style - arrow points at the dependency');
+  for (const [k, desc] of EDGE_LEGEND) row(edgeSample(k), desc);
+  head('Reading the graph');
+  row('\u25b8', 'a node with this marker has contents; double-click to drill in');
+  row('x12', 'an edge label counts how many underlying references it rolls up');
+  d.appendChild(t);
+});
+
+const SHORTCUTS = [
+  ['double-click', 'drill into a project, module or bucket'],
+  ['Esc', 'go up one level'],
+  ['/', 'focus search'],
+  ['f', 'fit the current level to the window'],
+  ['g', 'toggle grouping of crowded levels'],
+  ['t', 'cycle theme'],
+  ['?', 'this help'],
+  ['drag', 'pan'],
+  ['scroll', 'zoom'],
+];
+function showHelp() {
+  showSheet(d => {
+    const h = document.createElement('h3'); h.textContent = 'Keyboard & mouse'; d.appendChild(h);
+    const t = document.createElement('table');
+    for (const [k, v] of SHORTCUTS) {
+      const tr = document.createElement('tr');
+      const a = document.createElement('td'), b = document.createElement('td');
+      const kb = document.createElement('kbd'); kb.textContent = k; a.appendChild(kb);
+      b.textContent = v; tr.append(a, b); t.appendChild(tr);
+    }
+    d.appendChild(t);
+  });
+}
+document.getElementById('btn-help').onclick = showHelp;
+
+/* Deep links: the location hash names the scope and selection, so a view can
+   be shared or bookmarked and survives a reload. */
+let restoring = false;
+function writeHash() {
+  if (restoring) return;
+  const parts = [];
+  if (scope !== null) parts.push('at=' + encodeURIComponent(scope));
+  if (selected) parts.push('sel=' + encodeURIComponent(selected));
+  const h = parts.join('&');
+  if (('#' + h) !== location.hash) history.replaceState(null, '', h ? '#' + h : location.pathname);
+}
+function readHash() {
+  const h = location.hash.replace(/^#/, '');
+  if (!h) return false;
+  const q = Object.fromEntries(h.split('&').map(p => {
+    const i = p.indexOf('='); return [p.slice(0, i), decodeURIComponent(p.slice(i + 1))];
+  }));
+  restoring = true;
+  try {
+    if (q.sel && (N.has(q.sel))) { reveal(q.sel); return true; }
+    if (q.at && (N.has(q.at) || isGroup(q.at))) { enter(q.at); return true; }
+  } finally { restoring = false; }
+  return false;
+}
+window.addEventListener('hashchange', () => { if (!restoring) readHash(); });
+
+/* Say plainly whether the embedded source was altered, so nobody reads a
+   redacted snippet as verbatim Terraform. */
+(function notice() {
+  const el_ = document.getElementById('notice');
+  if (DATA.redacted === false) {
+    el_.className = 'banner';
+    el_.style.background = 'color-mix(in srgb, var(--security) 14%, transparent)';
+    el_.style.color = 'var(--security)';
+    el_.textContent = 'Built with --no-redact: any passwords or tokens written '
+      + 'literally in these .tf files are embedded verbatim below. Do not publish this file.';
+  } else if (DATA.redactions > 0) {
+    el_.className = 'banner';
+    el_.textContent = DATA.redactions + ' suspected secret'
+      + (DATA.redactions === 1 ? ' was' : 's were')
+      + ' redacted from the embedded source. Snippets are not verbatim.';
+  }
+})();
+
 filters(); crumbs(); tree(); draw(); fit(); detail();
+if (!readHash()) writeHash();
 </script>

@@ -14,14 +14,19 @@ from .scan import build, discover
 
 
 def _disp(p: str, paths: list[str]) -> str:
-    """Shortest readable form of *p* relative to whichever scanned path holds it."""
+    """Readable form of *p*, matching how the report labels the same node:
+    bare when one path was scanned, repository-prefixed when several were."""
     p = os.path.abspath(p)
+    multi = len(paths) > 1
     best = None
     for base in paths:
         base = os.path.abspath(base)
         if p == base or p.startswith(base + os.sep):
             rel = os.path.relpath(p, base)
-            cand = os.path.basename(base) if rel == "." else os.path.join(os.path.basename(base), rel)
+            if rel == ".":
+                cand = os.path.basename(base)
+            else:
+                cand = os.path.join(os.path.basename(base), rel) if multi else rel
             if best is None or len(cand) < len(best):
                 best = cand
     return (best or p).replace(os.sep, "/")
@@ -101,7 +106,6 @@ def _cmd_list(args: argparse.Namespace) -> int:
     paths = _check_paths(args.paths)
     if paths is None:
         return 2
-    root = paths[0]
     defs, roots, scripts = discover(paths, args.exclude)
     shared = [d for d in defs if d not in roots]
     print(f"{len(roots)} root project(s):")
@@ -154,15 +158,29 @@ def main(argv: list[str] | None = None) -> int:
                         "and reports get shared. Only use for a local, private report.")
     s.set_defaults(fn=_cmd_scan)
 
-    l = sub.add_parser("list", help="print the discovered inventory and exit")
-    l.add_argument("paths", nargs="*", default=["."], metavar="PATH",
+    lst = sub.add_parser("list", help="print the discovered inventory and exit")
+    lst.add_argument("paths", nargs="*", default=["."], metavar="PATH",
                    help="one or more directories to scan (default: .)")
-    l.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+    lst.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                    help="skip directories matching this glob (repeatable)")
-    l.set_defaults(fn=_cmd_list)
+    lst.set_defaults(fn=_cmd_list)
 
     args = ap.parse_args(argv)
-    return args.fn(args)
+    try:
+        return args.fn(args)
+    except BrokenPipeError:
+        # `tfgraph list ... | head` closes the pipe early. Point stdout at
+        # devnull so the interpreter's shutdown flush cannot re-raise, then
+        # exit the way a well-behaved unix tool does.
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except OSError:
+            pass
+        return 141
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

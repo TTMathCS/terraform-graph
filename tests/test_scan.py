@@ -398,7 +398,8 @@ class TestResilience(unittest.TestCase):
         self.assertIsNotNone(err)
 
     def test_scan_survives_a_directory_it_cannot_read(self):
-        import stat, tempfile
+        import stat
+        import tempfile
         with tempfile.TemporaryDirectory() as d:
             open(os.path.join(d, "main.tf"), "w").write('provider "google" {}\n')
             locked = os.path.join(d, "locked")
@@ -410,6 +411,44 @@ class TestResilience(unittest.TestCase):
                 self.assertTrue(g["nodes"])
             finally:
                 os.chmod(locked, stat.S_IRWXU)
+
+
+class TestCli(unittest.TestCase):
+    def test_survives_a_closed_pipe(self):
+        """`tfgraph list ... | head` must not traceback."""
+        import subprocess
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        p = subprocess.run(f"python3 -m tfgraph list {FIXTURE} | head -2",
+                           shell=True, cwd=root, capture_output=True, text=True)
+        self.assertNotIn("BrokenPipeError", p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+
+    def test_version_flag(self):
+        import subprocess
+        from tfgraph import __version__
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        p = subprocess.run(["python3", "-m", "tfgraph", "--version"],
+                           cwd=root, capture_output=True, text=True)
+        self.assertIn(__version__, p.stdout + p.stderr)
+
+    def test_missing_directory_is_an_error_not_a_crash(self):
+        import subprocess
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        p = subprocess.run(["python3", "-m", "tfgraph", "scan", "/no/such/dir"],
+                           cwd=root, capture_output=True, text=True)
+        self.assertEqual(2, p.returncode)
+        self.assertIn("not a directory", p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+
+    def test_directory_with_no_terraform_exits_nonzero_with_guidance(self):
+        import subprocess
+        import tempfile
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run(["python3", "-m", "tfgraph", "scan", d],
+                               cwd=root, capture_output=True, text=True)
+            self.assertEqual(1, p.returncode)
+            self.assertIn("root module", p.stderr)
 
 
 class TestRender(unittest.TestCase):

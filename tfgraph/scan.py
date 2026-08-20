@@ -357,7 +357,7 @@ class GraphBuilder:
         return {
             "schema": 1,
             "root": self.root,
-            "scanned": [{"path": r, "label": l} for r, l in self.scanned],
+            "scanned": [{"path": r, "label": lbl} for r, lbl in self.scanned],
             "nodes": list(self.nodes.values()),
             "sources": self.sources,
             "edges": self.edges,
