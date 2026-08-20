@@ -9,3 +9,4 @@ __pycache__/
 /*.json
 tfgraph.html
 tfgraph.json
+.ruff_cache/

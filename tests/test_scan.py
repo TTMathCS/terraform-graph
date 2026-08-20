@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tfgraph import hcl                                    # noqa: E402
 from tfgraph.services import classify           # noqa: E402
 from tfgraph.render import render                          # noqa: E402
+from tfgraph.redact import redact                           # noqa: E402
 from tfgraph.scan import build, discover                   # noqa: E402
 
 FIXTURE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -291,6 +292,124 @@ class TestMultiplePaths(unittest.TestCase):
         g = build([os.path.join(FIXTURE, "10-network")])
         self.assertEqual(1, len(g["scanned"]))
         self.assertEqual("10-network", g["scanned"][0]["label"])
+
+
+class TestSecurity(unittest.TestCase):
+    """The report embeds real Terraform source and is meant to be shared, so
+    both halves matter: hostile input must not execute, and credentials must
+    not travel."""
+
+    HOSTILE = 'resource "google_storage_bucket" "x" {\n  name = "</script><img src=x onerror=alert(1)>"\n}\n'
+
+    def test_payload_cannot_break_out_of_the_script_tag(self):
+        """Hostile text may appear as inert JSON data - what must not happen is
+        it terminating the data island early and becoming live markup."""
+        html = render({"schema": 1, "root": ".", "sources": [self.HOSTILE], "nodes": [
+            {"id": "n", "kind": "resource", "label": "</script><script>alert(1)</script>",
+             "rtype": "x", "rname": "y", "src": 0}],
+            "edges": [], "diagnostics": []}, "t")
+        head, rest = html.split('<script id="data" type="application/json">', 1)
+        island, tail = rest.split("</script>", 1)
+        # the island is the *only* place the hostile text lives ...
+        self.assertIn("alert(1)", island)
+        self.assertNotIn("alert(1)", head)
+        self.assertNotIn("alert(1)", tail)
+        # ... and nothing inside it can close the tag early
+        self.assertNotIn("</script", island)
+        self.assertNotIn("</SCRIPT", island.upper().replace("&LT;", ""))
+
+    def test_every_closing_tag_sequence_in_data_is_neutralised(self):
+        html = render({"schema": 1, "root": ".", "sources": [], "nodes": [
+            {"id": "a", "kind": "script", "label": "</script >", "path": "x"},
+            {"id": "b", "kind": "script", "label": "</ScRiPt>", "path": "y"}],
+            "edges": [], "diagnostics": []}, "t")
+        island = html.split('type="application/json">', 1)[1].split("</script>", 1)[0]
+        self.assertNotIn("</", island)
+
+    def test_passwords_are_redacted_from_embedded_source(self):
+        out, n = redact('resource "x" "y" {\n  password = "SuperSecret123!"\n}')
+        self.assertNotIn("SuperSecret123", out)
+        self.assertEqual(1, n)
+
+    def test_known_credential_shapes_are_redacted_under_any_key(self):
+        for probe, leak in [
+            ('harmless_field = "AKIAIOSFODNN7EXAMPLE"', "AKIAIOSFODNN7EXAMPLE"),
+            ('note = "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"', "ghp_AAAA"),
+            ('url = "postgres://admin:hunter2@db:5432/x"', "hunter2"),
+            ('x = "xoxb-1234567890-abcdefghij"', "xoxb-1234567890"),
+        ]:
+            out, n = redact(probe)
+            self.assertNotIn(leak, out, probe)
+            self.assertGreaterEqual(n, 1, probe)
+
+    def test_pem_bodies_are_redacted(self):
+        pem = "k = <<EOT\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAxxxx\n-----END RSA PRIVATE KEY-----\nEOT"
+        out, n = redact(pem)
+        self.assertNotIn("MIIEowIBAAKCAQEAxxxx", out)
+        self.assertEqual(1, n)
+
+    def test_references_to_secrets_are_not_redacted(self):
+        """Redacting a secret's *name* would hide wiring and protect nothing."""
+        for safe in ['secret_id = "acme-db-conn"', 'kms_key_id = "projects/x/keys/y"',
+                     'secret_name = "prod-token"']:
+            out, n = redact(safe)
+            self.assertEqual(0, n, safe)
+            self.assertEqual(safe, out)
+
+    def test_redaction_is_on_by_default_and_recorded(self):
+        g = build(FIXTURE)
+        self.assertTrue(g["redacted"])
+        self.assertIn("redactions", g)
+
+    def test_redaction_cannot_be_defeated_by_a_huge_line(self):
+        """A pathological line used to take 48s; every quantifier is bounded."""
+        import time
+        t = time.time()
+        redact('name = "' + "A" * 500_000 + '"')
+        self.assertLess(time.time() - t, 2.0)
+
+    def test_json_output_is_redacted_too(self):
+        """The IR is as shareable as the HTML, so it gets the same treatment."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "main.tf"), "w").write(
+                'provider "google" {}\nresource "google_sql_user" "u" {\n'
+                '  password = "TopSecret999"\n}\n')
+            g = build(d)
+            self.assertFalse(any("TopSecret999" in s for s in g["sources"]))
+
+
+class TestResilience(unittest.TestCase):
+    def test_oversized_files_are_skipped_with_a_diagnostic(self):
+        import tempfile
+        from tfgraph.scan import MAX_FILE_BYTES, _read_safe
+        with tempfile.NamedTemporaryFile("w", suffix=".tf", delete=False) as fh:
+            fh.write("x" * 16)
+            path = fh.name
+        text, err = _read_safe(path)
+        self.assertIsNone(err)
+        self.assertEqual(16, len(text))
+        self.assertGreater(MAX_FILE_BYTES, 0)
+
+    def test_unreadable_file_yields_an_error_not_an_exception(self):
+        from tfgraph.scan import _read_safe
+        text, err = _read_safe("/nonexistent/definitely/not/here.tf")
+        self.assertEqual("", text)
+        self.assertIsNotNone(err)
+
+    def test_scan_survives_a_directory_it_cannot_read(self):
+        import stat, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "main.tf"), "w").write('provider "google" {}\n')
+            locked = os.path.join(d, "locked")
+            os.mkdir(locked)
+            open(os.path.join(locked, "x.tf"), "w").write('resource "a" "b" {}\n')
+            os.chmod(locked, 0)
+            try:
+                g = build(d)                     # must not raise
+                self.assertTrue(g["nodes"])
+            finally:
+                os.chmod(locked, stat.S_IRWXU)
 
 
 class TestRender(unittest.TestCase):

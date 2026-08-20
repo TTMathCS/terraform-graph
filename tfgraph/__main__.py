@@ -8,6 +8,7 @@ import os
 import sys
 from collections import Counter
 
+from . import __version__
 from .render import render
 from .scan import build, discover
 
@@ -41,7 +42,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         return 2
     root = roots[0]
 
-    graph = build(roots, args.exclude)
+    graph = build(roots, args.exclude, redact_secrets=not args.no_redact)
     projects = [n for n in graph["nodes"] if n["kind"] == "project"]
     if not projects:
         print(f"error: found no Terraform root modules under {', '.join(roots)}\n"
@@ -77,6 +78,13 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     print(f"  dependencies    {edges['ref'] + edges['input'] + edges['depends_on']}")
     if edges.get("remote_state"):
         print(f"  cross-project   {edges['remote_state']}  (terraform_remote_state)")
+    if not graph.get("redacted"):
+        print("  WARNING: --no-redact was used, so any passwords, tokens or keys "
+              "written literally in your .tf files are embedded in this report. "
+              "Do not publish it.")
+    elif graph.get("redactions"):
+        print(f"  redacted        {graph['redactions']} suspected secret(s) "
+              f"from the embedded source")
     if graph.get("unresolved_modules"):
         print(f"  NOTE: {len(graph['unresolved_modules'])} module call(s) point at "
               f"directories outside the scanned paths, so their contents are not "
@@ -127,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Scan a tree of Terraform projects and render an interactive, "
                     "drill-down dependency graph. Reads .tf files directly: no "
                     "terraform init, no providers, no cloud credentials.")
+    ap.add_argument("--version", action="version", version=f"tfgraph {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("scan", help="build the graph and write HTML (or JSON)")
@@ -139,6 +148,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("-o", "--output", help="output file; .html or .json (default: tfgraph.html)")
     s.add_argument("--json", help="also write the graph IR to this path")
     s.add_argument("--title", help="title shown in the report")
+    s.add_argument("--no-redact", action="store_true",
+                   help="embed Terraform source verbatim. Off by default: reports "
+                        "inline real HCL, which often contains passwords and tokens, "
+                        "and reports get shared. Only use for a local, private report.")
     s.set_defaults(fn=_cmd_scan)
 
     l = sub.add_parser("list", help="print the discovered inventory and exit")

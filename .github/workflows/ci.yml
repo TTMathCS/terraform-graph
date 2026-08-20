@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Scan the bundled fixtures
+        run: |
+          python -m tfgraph list examples/gcp-estate
+          python -m tfgraph scan examples/gcp-estate -o /tmp/estate.html
+          python -m tfgraph scan examples/mixed-providers -o /tmp/mixed.html
+      - name: Report must stay self-contained
+        run: |
+          if grep -qE '(src|href)="https?://' /tmp/estate.html; then
+            echo "::error::report references an external URL"; exit 1
+          fi
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff
+      - run: ruff check tfgraph tests
+      - name: No stdlib-only promise violations
+        run: |
+          if grep -rnE '^\s*(import|from) ' tfgraph/*.py \
+             | grep -vE '(from __future__|import (argparse|json|os|re|sys|fnmatch)|from (collections|dataclasses|typing) )' \
+             | grep -vE 'from \.'; then
+            echo "::error::a non-stdlib import crept in"; exit 1
+          fi

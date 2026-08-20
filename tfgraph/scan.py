@@ -13,12 +13,16 @@ import re
 from dataclasses import dataclass, field
 
 from . import hcl
+from .redact import redact
 from .services import classify
 
 TF_SKIP_DIRS = {".terraform", ".git", ".idea", ".vscode", "node_modules", "__pycache__", ".venv"}
 SCRIPT_EXT = (".sh", ".bash", ".py", ".ps1")
 MAX_MODULE_DEPTH = 12
 MAX_SNIPPET_LINES = 80
+# A .tf file larger than this is generated or corrupt; reading it would only
+# blow memory. Skipped with a diagnostic rather than crashing the scan.
+MAX_FILE_BYTES = 8 * 1024 * 1024
 
 
 # --------------------------------------------------------------------------
@@ -81,6 +85,23 @@ def _read(path: str) -> str:
         return fh.read()
 
 
+def _read_safe(path: str) -> tuple[str, str | None]:
+    """Read a file, returning ``(text, error)`` instead of raising.
+
+    One unreadable or absurdly large file must not abort a scan of thousands.
+    """
+    try:
+        size = os.path.getsize(path)
+    except OSError as exc:
+        return "", f"{path}: cannot stat ({exc.strerror or exc})"
+    if size > MAX_FILE_BYTES:
+        return "", f"{path}: skipped, {size // 1024 // 1024} MB exceeds the {MAX_FILE_BYTES // 1024 // 1024} MB limit"
+    try:
+        return _read(path), None
+    except OSError as exc:
+        return "", f"{path}: cannot read ({exc.strerror or exc})"
+
+
 def _literal_attr(body: str, src: str, name: str) -> str | None:
     """Pull a simple ``name = "value"`` out of a block, reading the raw source."""
     m = re.search(rf"^\s*{re.escape(name)}\s*=\s*\"([^\"\n]*)\"", src, re.M)
@@ -89,11 +110,19 @@ def _literal_attr(body: str, src: str, name: str) -> str | None:
 
 def parse_dir(d: str) -> ModuleDef:
     md = ModuleDef(dir=d)
-    for fn in sorted(os.listdir(d)):
+    try:
+        entries = sorted(os.listdir(d))
+    except OSError as exc:
+        md.errors.append(f"{d}: cannot list directory ({exc.strerror or exc})")
+        return md
+    for fn in entries:
         if not fn.endswith(".tf"):
             continue
         path = os.path.join(d, fn)
-        src = _read(path)
+        src, err = _read_safe(path)
+        if err:
+            md.errors.append(err)
+            continue
         pf = hcl.parse(path, src)
         md.errors += [f"{path}: {e}" for e in pf.errors]
         md.strings += [(path, ln, val) for ln, val in pf.strings]
@@ -213,7 +242,7 @@ def discover(paths, exclude: list[str] | None = None):
 
 class GraphBuilder:
     def __init__(self, scanned: list[tuple[str, str]], defs: dict[str, ModuleDef],
-                 roots: list[str], scripts: list[str]):
+                 roots: list[str], scripts: list[str], redact_secrets: bool = True):
         # longest path first, so a nested scan target wins over its parent
         self.scanned = sorted(scanned, key=lambda rp: -len(rp[0]))
         self.multi = len(scanned) > 1
@@ -224,6 +253,8 @@ class GraphBuilder:
         self.nodes: dict[str, dict] = {}
         self.sources: list[str] = []
         self._source_ix: dict[str, int] = {}
+        self.redact_secrets = redact_secrets
+        self.redactions = 0
         self.edges: list[dict] = []
         self._edge_seen: set[tuple] = set()
         self.known_types = {d.type for md in defs.values() for d in md.by("resource")} | \
@@ -249,9 +280,16 @@ class GraphBuilder:
         return os.path.basename(p)
 
     def intern_source(self, raw: str) -> int | None:
-        """Store one HCL snippet once, however many instances reference it."""
+        """Store one HCL snippet once, however many instances reference it.
+
+        Credentials are stripped here rather than at render time, so the JSON
+        IR is as safe to share as the HTML.
+        """
         if not raw:
             return None
+        if self.redact_secrets:
+            raw, n = redact(raw)
+            self.redactions += n
         lines = raw.splitlines()
         if len(lines) > MAX_SNIPPET_LINES:
             lines = lines[:MAX_SNIPPET_LINES] + [f"... {len(raw.splitlines()) - MAX_SNIPPET_LINES} more lines"]
@@ -325,6 +363,8 @@ class GraphBuilder:
             "edges": self.edges,
             "diagnostics": sorted({e for md in self.defs.values() for e in md.errors}),
             "unresolved_modules": self.unresolved,
+            "redactions": self.redactions,
+            "redacted": self.redact_secrets,
         }
 
     def _add_module_defs(self) -> None:
@@ -494,7 +534,9 @@ class GraphBuilder:
             decl = md.find("data", "terraform_remote_state", n["rname"])
             if not decl:
                 continue
-            raw = _read(decl.file)
+            raw, err = _read_safe(decl.file)
+            if err:
+                continue
             block = raw[raw.find(f'"{n["rname"]}"'):]
             m = re.search(r"(prefix|key)\s*=\s*\"([^\"]+)\"", block)
             if not m:
@@ -504,8 +546,8 @@ class GraphBuilder:
                 self.add_edge(pid, producer, "remote_state", via=n["rname"])
                 self.add_edge(n["id"], producer, "remote_state", via=n["rname"])
 
-def build(paths, exclude: list[str] | None = None) -> dict:
+def build(paths, exclude: list[str] | None = None, redact_secrets: bool = True) -> dict:
     if isinstance(paths, (str, os.PathLike)):
         paths = [paths]
     defs, roots, scripts = discover(paths, exclude)
-    return GraphBuilder(label_roots(paths), defs, roots, scripts).build()
+    return GraphBuilder(label_roots(paths), defs, roots, scripts, redact_secrets).build()
