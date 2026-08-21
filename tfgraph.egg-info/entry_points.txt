@@ -1,2 +1,0 @@
-[console_scripts]
-tfgraph = tfgraph.__main__:main

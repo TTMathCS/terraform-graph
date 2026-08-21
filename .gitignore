@@ -1,12 +1,21 @@
+# Python
 __pycache__/
 *.pyc
+.ruff_cache/
+
+# packaging artifacts
+build/
+dist/
+*.egg-info/
+
+# Terraform state and provider caches (never ours to commit)
 .terraform/
 *.tfstate
 *.tfstate.*
 
-# generated reports, but never the UI template that ships with the package
+# generated reports at the repo root - but never the UI template that ships
+# with the package (tfgraph/template.html)
 /*.html
 /*.json
 tfgraph.html
 tfgraph.json
-.ruff_cache/

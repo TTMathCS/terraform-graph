@@ -1,6 +1,0 @@
-"""tfgraph - static Terraform estate scanner with a drill-down HTML report."""
-
-from __future__ import annotations
-
-__version__ = "1.0.0"
-__all__ = ["__version__"]
