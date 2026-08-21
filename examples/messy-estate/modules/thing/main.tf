@@ -14,3 +14,7 @@ resource "google_storage_bucket" "b" {
 output "name" {
   value = google_storage_bucket.b.name
 }
+
+provider "google" {          # TF113: reusable modules should inherit providers
+  project = "hardcoded"
+}

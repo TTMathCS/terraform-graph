@@ -1129,6 +1129,7 @@ function worstFor(id) {
 function ownFindings(id) { return findingsFor.get(id) || []; }
 const SEV_ORDER = {error: 0, warning: 1, info: 2};
 let sevFloor = FINDINGS.some(f => f.severity !== 'info') ? 1 : 2;
+let catFilter = null;
 
 (function issueBadge() {
   const b = document.getElementById('btn-issues');
@@ -1158,7 +1159,23 @@ function renderIssues(d) {
   });
   d.appendChild(filt);
 
-  const shown = FINDINGS.filter(f => SEV_ORDER[f.severity] <= sevFloor);
+  const cats = [...new Set(FINDINGS.map(f => f.category))].sort();
+  if (cats.length > 1) {
+    const cf = document.createElement('div'); cf.className = 'filt';
+    const mk = (label, val) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.classList.toggle('on', catFilter === val);
+      b.onclick = () => { catFilter = val; showSheet(renderIssues); };
+      cf.appendChild(b);
+    };
+    mk('all kinds', null);
+    for (const c of cats) mk(c + ' ' + FINDINGS.filter(f => f.category === c).length, c);
+    d.appendChild(cf);
+  }
+
+  const shown = FINDINGS.filter(f => SEV_ORDER[f.severity] <= sevFloor
+                                  && (!catFilter || f.category === catFilter));
   if (!shown.length) {
     const p = document.createElement('div'); p.className = 'empty';
     p.textContent = 'Nothing at this severity.';
@@ -1181,7 +1198,8 @@ function renderIssues(d) {
       const hd = document.createElement('div'); hd.className = 'hd';
       const sv = document.createElement('span'); sv.className = 'sev ' + f.severity;
       sv.textContent = f.severity;
-      const rid = document.createElement('span'); rid.className = 'rid'; rid.textContent = f.rule;
+      const rid = document.createElement('span'); rid.className = 'rid';
+      rid.textContent = f.rule + ' \u00b7 ' + f.category;
       const txt = document.createElement('span'); txt.textContent = f.detail;
       hd.append(sv, rid, txt);
       const loc = document.createElement('div'); loc.className = 'loc'; loc.textContent = f.where;

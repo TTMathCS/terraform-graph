@@ -193,11 +193,25 @@ Grouped by project and filterable by severity:
 
 ![Issues panel](docs/img/10-issues.png)
 
-| | Rules |
+Findings carry two independent labels. **Severity** says how urgent, **category**
+says what kind — so "tell me only the security problems" and "tell me only what
+is actually broken" are different questions with different answers.
+
+| Category | What it covers |
 |---|---|
-| **error** — Terraform would reject this, or it is already broken | undeclared `var`/`local`, required module argument not passed, unknown argument passed, module source missing, duplicate address, dependency cycle, referenced script missing |
-| **warning** — works today, real risk | unused variable/local, no backend (local state), unpinned provider / Terraform version / remote module, hardcoded credential, rule open to `0.0.0.0/0` |
-| **info** — worth knowing in unfamiliar code | undocumented variable/output, unused shared module, unreferenced script, resource with no dependencies |
+| **correctness** | Terraform would reject this, or it is already broken: undeclared `var`/`local`, required module argument not passed, unknown argument passed, missing module source, duplicate address, dependency cycle, missing script |
+| **security** | hardcoded credential, `0.0.0.0/0`, granted to `allUsers`, `force_destroy = true`, `deletion_protection = false`, secret-looking input or output not marked `sensitive` |
+| **maintainability** | unused variable/local, local state, unpinned provider / Terraform / remote module, provisioner used as an escape hatch, reusable module declaring its own provider, untyped variable, `count = length(...)` where `for_each` is safer, repeated literals, oversized file or module |
+| **convention** | undocumented variable/output, variable typed `any`, resource named after its own type |
+
+```bash
+tfgraph check ./infra --category security      # only the security findings
+tfgraph check ./infra --severity error         # only what is actually broken
+tfgraph check ./infra --severity info          # everything, including advice
+```
+
+Severity drives the exit code: **error** fails the build, `--strict` fails on
+warnings too. The categories are also filter chips in the report.
 
 Default output shows errors and warnings; info is counted but hidden, because
 in a legacy estate "no description" alone can be hundreds of lines.
@@ -387,7 +401,7 @@ Nothing to install, so infrastructure docs that cannot drift are three lines:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests -v     # 72 tests, stdlib only
+python3 -m unittest discover -s tests -v     # 78 tests, stdlib only
 ```
 
 CI runs the suite on Python 3.9–3.13, scans both fixtures, installs the wheel

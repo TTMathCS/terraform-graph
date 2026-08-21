@@ -25,28 +25,49 @@ SEVERITIES = ("error", "warning", "info")
 
 # Registry of every rule, so `tfgraph check --list` can explain itself and the
 # report can group findings without hard-coding titles in two places.
-RULES: dict[str, tuple[str, str]] = {
-    "TF001": ("error", "reference to an undeclared variable"),
-    "TF002": ("error", "reference to an undeclared local"),
-    "TF003": ("error", "required module argument not passed"),
-    "TF004": ("error", "unknown argument passed to module"),
-    "TF005": ("error", "local module source does not exist"),
-    "TF006": ("error", "duplicate resource or data address"),
-    "TF007": ("error", "dependency cycle"),
-    "TF008": ("error", "referenced script file is missing"),
-    "TF100": ("warning", "declared variable is never used"),
-    "TF101": ("warning", "declared local is never used"),
-    "TF102": ("warning", "no backend configured - state is local"),
-    "TF103": ("warning", "provider version is not constrained"),
-    "TF104": ("warning", "no required_version for Terraform itself"),
-    "TF105": ("warning", "remote module source is not pinned"),
-    "TF106": ("warning", "possible hardcoded credential"),
-    "TF107": ("info", "resource has no dependencies in either direction"),
-    "TF108": ("warning", "rule open to the whole internet"),
-    "TF200": ("info", "shared module is never instantiated"),
-    "TF201": ("info", "script is never referenced from Terraform"),
-    "TF202": ("info", "input variable has no description"),
-    "TF203": ("info", "output has no description"),
+CATEGORIES = ("correctness", "security", "maintainability", "convention")
+
+# rule id -> (severity, category, title)
+RULES: dict[str, tuple[str, str, str]] = {
+    # ---- correctness: Terraform would reject this, or it is already broken
+    "TF001": ("error", "correctness", "reference to an undeclared variable"),
+    "TF002": ("error", "correctness", "reference to an undeclared local"),
+    "TF003": ("error", "correctness", "required module argument not passed"),
+    "TF004": ("error", "correctness", "unknown argument passed to module"),
+    "TF005": ("error", "correctness", "local module source does not exist"),
+    "TF006": ("error", "correctness", "duplicate resource or data address"),
+    "TF007": ("error", "correctness", "dependency cycle"),
+    "TF008": ("error", "correctness", "referenced script file is missing"),
+    # ---- security
+    "TF106": ("warning", "security", "possible hardcoded credential"),
+    "TF108": ("warning", "security", "rule open to the whole internet"),
+    "TF110": ("warning", "security", "force_destroy is enabled"),
+    "TF111": ("warning", "security", "deletion protection is disabled"),
+    "TF112": ("error", "security", "resource is granted to allUsers"),
+    "TF302": ("warning", "security", "secret-looking input is not marked sensitive"),
+    "TF303": ("warning", "security", "secret-looking output is not marked sensitive"),
+    # ---- maintainability: works, but will cost you later
+    "TF100": ("warning", "maintainability", "declared variable is never used"),
+    "TF101": ("warning", "maintainability", "declared local is never used"),
+    "TF102": ("warning", "maintainability", "no backend configured - state is local"),
+    "TF103": ("warning", "maintainability", "provider version is not constrained"),
+    "TF104": ("warning", "maintainability", "no required_version for Terraform itself"),
+    "TF105": ("warning", "maintainability", "remote module source is not pinned"),
+    "TF109": ("warning", "maintainability", "provisioner used as an escape hatch"),
+    "TF113": ("warning", "maintainability", "shared module declares its own provider"),
+    "TF300": ("warning", "maintainability", "input variable has no type"),
+    "TF307": ("warning", "maintainability", "count over a list where for_each is safer"),
+    "TF308": ("info", "maintainability", "same literal repeated - extract it"),
+    "TF107": ("info", "maintainability", "resource has no dependencies in either direction"),
+    "TF200": ("info", "maintainability", "shared module is never instantiated"),
+    "TF201": ("info", "maintainability", "script is never referenced from Terraform"),
+    "TF304": ("info", "maintainability", "module takes a lot of inputs"),
+    "TF305": ("info", "maintainability", "file is very large"),
+    # ---- convention: house style and self-documentation
+    "TF202": ("info", "convention", "input variable has no description"),
+    "TF203": ("info", "convention", "output has no description"),
+    "TF301": ("info", "convention", "input variable is typed any"),
+    "TF309": ("info", "convention", "resource name repeats its type"),
 }
 
 
@@ -54,6 +75,7 @@ RULES: dict[str, tuple[str, str]] = {
 class Finding:
     rule: str
     severity: str
+    category: str
     title: str
     detail: str
     where: str                      # file:line, or a logical location
@@ -65,9 +87,9 @@ class Finding:
 
 
 def _f(rule: str, detail: str, where: str, scope: str = "") -> Finding:
-    sev, title = RULES[rule]
-    return Finding(rule=rule, severity=sev, title=title, detail=detail,
-                   where=where, scope=scope)
+    sev, cat, title = RULES[rule]
+    return Finding(rule=rule, severity=sev, category=cat, title=title,
+                   detail=detail, where=where, scope=scope)
 
 
 # --------------------------------------------------------------------------
@@ -75,6 +97,17 @@ def _f(rule: str, detail: str, where: str, scope: str = "") -> Finding:
 # --------------------------------------------------------------------------
 
 _OPEN_CIDR = re.compile(r'"(?:0\.0\.0\.0/0|::/0)"')
+_SECRETISH = re.compile(
+    r"(password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|"
+    r"passphrase|client[_-]?secret|access[_-]?key)", re.IGNORECASE)
+_SECRET_REFERENCE = re.compile(
+    r"(_id|_ids|_name|_names|_arn|_arns|_version|_uri|_url|_ref)$", re.IGNORECASE)
+_PUBLIC_PRINCIPAL = re.compile(r'"(allUsers|allAuthenticatedUsers)"')
+_COUNT_OVER_LIST = re.compile(r"^\s*count\s*=\s*length\s*\(", re.MULTILINE)
+_PROVISIONER = re.compile(r'provisioner\s+"(local-exec|remote-exec)"')
+MANY_INPUTS = 15
+BIG_FILE_LINES = 400
+REPEATED_LITERAL_MIN = 3
 _PINNED_SOURCE = re.compile(r"(\?(ref|rev)=|//.*\?|^[^/]+/[^/]+/[^/]+$)")
 
 
@@ -141,6 +174,104 @@ def _module_checks(md, rel, known_scripts: set[str]) -> list[Finding]:
                           f'{d.type}.{d.name} allows 0.0.0.0/0 - confirm this is intended',
                           f"{rel}/{os.path.basename(d.file)}:{d.line}", where))
 
+    # ---- best practice: typing and self-documentation --------------------
+    for d in md.by("variable"):
+        loc = f"{rel}/{os.path.basename(d.file)}:{d.line}"
+        attrs = hcl.top_level_attrs(d.body)
+        if "type" not in attrs:
+            out.append(_f("TF300",
+                          f'variable "{d.name}" has no type, so anything can be passed to it',
+                          loc, where))
+        elif re.search(r"^\s*type\s*=\s*any\s*$", d.body, re.MULTILINE):
+            out.append(_f("TF301", f'variable "{d.name}" is typed any', loc, where))
+        if _SECRETISH.search(d.name) and "sensitive" not in attrs:
+            out.append(_f("TF302",
+                          f'variable "{d.name}" looks like a secret but is not marked '
+                          f"sensitive, so its value can appear in plan output", loc, where))
+
+    for d in md.by("output"):
+        attrs = hcl.top_level_attrs(d.body)
+        if "sensitive" in attrs:
+            continue
+        # An identifier *for* a secret is not the secret. Judge the value as
+        # well as the name: `output "pg_conn_secret" { value = ...secret_id }`
+        # exposes an id, not a credential.
+        tails = [parts[-1] for _r, parts in hcl.traversals(d.body) if parts]
+        if _SECRET_REFERENCE.search(d.name) or any(_SECRET_REFERENCE.search(t) for t in tails):
+            continue
+        if _SECRETISH.search(d.name) or _SECRETISH.search(d.body):
+            out.append(_f("TF303",
+                          f'output "{d.name}" exposes a secret-looking value without '
+                          f"sensitive = true",
+                          f"{rel}/{os.path.basename(d.file)}:{d.line}", where))
+
+    # ---- best practice: risky lifecycle and escape hatches ----------------
+    for d in md.by("resource"):
+        loc = f"{rel}/{os.path.basename(d.file)}:{d.line}"
+        raw = d.raw or ""
+        if re.search(r"^\s*force_destroy\s*=\s*true", raw, re.MULTILINE):
+            out.append(_f("TF110",
+                          f"{d.type}.{d.name} sets force_destroy = true; a destroy will "
+                          f"take the contents with it", loc, where))
+        if re.search(r"^\s*deletion_protection\s*=\s*false", raw, re.MULTILINE):
+            out.append(_f("TF111",
+                          f"{d.type}.{d.name} disables deletion protection", loc, where))
+        if _PUBLIC_PRINCIPAL.search(raw):
+            out.append(_f("TF112",
+                          f"{d.type}.{d.name} grants access to allUsers - this is public "
+                          f"to the internet", loc, where))
+        if _PROVISIONER.search(raw):
+            out.append(_f("TF109",
+                          f"{d.type}.{d.name} uses a provisioner; Terraform treats these as "
+                          f"a last resort because they are not tracked in state", loc, where))
+        if d.name == d.type:
+            out.append(_f("TF309",
+                          f'{d.type} is named "{d.name}", which repeats the type; '
+                          f'"this" or a role name reads better', loc, where))
+
+    out.extend(
+        _f("TF307", f'module "{c_.name}" uses count = length(...); for_each keys by '
+                    f"value, so inserting an element does not recreate the rest",
+           f"{rel}/{os.path.basename(c_.file)}:{c_.line}", where)
+        for c_ in md.calls if _COUNT_OVER_LIST.search(c_.body))
+    out.extend(
+        _f("TF307", f"{d.type}.{d.name} uses count = length(...); for_each keys by "
+                    f"value, so inserting an element does not recreate the rest",
+           f"{rel}/{os.path.basename(d.file)}:{d.line}", where)
+        for d in md.by("resource") if _COUNT_OVER_LIST.search(d.body))
+
+    # ---- best practice: size and shape ------------------------------------
+    n_vars = len(md.by("variable"))
+    if n_vars > MANY_INPUTS:
+        out.append(_f("TF304",
+                      f"{n_vars} input variables - consider grouping related ones into "
+                      f"an object, or splitting the module", rel, where))
+
+    for path in sorted({d.file for d in md.decls}):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                n = sum(1 for _ in fh)
+        except OSError:
+            continue
+        if n > BIG_FILE_LINES:
+            out.append(_f("TF305", f"{os.path.basename(path)} is {n} lines - consider "
+                                   f"splitting it by concern",
+                          f"{rel}/{os.path.basename(path)}", where))
+
+    # ---- best practice: repeated magic literals ---------------------------
+    counts: dict[str, list[int]] = {}
+    for ln, val in ((x[1], x[2]) for x in md.strings):
+        v = val.strip()
+        if len(v) < 8 or "${" in v or v.endswith((".tf", ".sh", ".py")):
+            continue
+        counts.setdefault(v, []).append(ln)
+    for v, lines in sorted(counts.items()):
+        if len(lines) >= REPEATED_LITERAL_MIN:
+            out.append(_f("TF308",
+                          f'"{v}" appears {len(lines)} times; a local or variable would '
+                          f"keep them in step",
+                          f"{rel} (lines {', '.join(str(x) for x in lines[:6])})", where))
+
     # module sources
     for c in md.calls:
         loc = f"{rel}/{os.path.basename(c.file)}:{c.line}"
@@ -166,6 +297,16 @@ def _module_checks(md, rel, known_scripts: set[str]) -> list[Finding]:
                           f"{rel}/{os.path.basename(f_)}:{ln}", where))
 
     return out
+
+
+def _shared_module_checks(md, rel) -> list[Finding]:
+    """Rules that apply only to a module meant to be reused."""
+    return [
+        _f("TF113",
+           f'this module declares provider "{d.name}"; a reusable module should '
+           f"inherit providers from its caller instead",
+           f"{rel}/{os.path.basename(d.file)}:{d.line}", rel)
+        for d in md.by("provider")]
 
 
 def _root_checks(md, rel) -> list[Finding]:
@@ -293,6 +434,8 @@ def run(defs, roots, scripts, graph, rel) -> list[Finding]:
         findings += _module_checks(md, rel(d), known_scripts)
         if d in roots:
             findings += _root_checks(md, rel(d))
+        else:
+            findings += _shared_module_checks(md, rel(d))
         for err in md.errors:
             if "duplicate" in err:
                 findings.append(_f("TF006", err.split(": ", 1)[-1], rel(d), rel(d)))

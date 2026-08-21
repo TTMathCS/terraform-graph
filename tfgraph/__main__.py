@@ -9,7 +9,7 @@ import sys
 from collections import Counter
 
 from . import __version__
-from .checks import RULES, SEVERITIES
+from .checks import CATEGORIES, RULES, SEVERITIES
 from .render import render
 from .scan import build, discover
 
@@ -137,8 +137,9 @@ _SEV_ICON = {"error": "E", "warning": "W", "info": "i"}
 
 def _cmd_check(args: argparse.Namespace) -> int:
     if args.list_rules:
-        for rule, (sev, title) in sorted(RULES.items()):
-            print(f"  {rule}  {sev:<8} {title}")
+        for rule, (sev, cat, title) in sorted(RULES.items(),
+                                              key=lambda kv: (kv[1][1], kv[1][0], kv[0])):
+            print(f"  {rule}  {sev:<8} {cat:<16} {title}")
         return 0
 
     paths = _check_paths(args.paths)
@@ -153,6 +154,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
     if args.rule:
         wanted = {r.upper() for r in args.rule}
         shown = [f for f in shown if f["rule"] in wanted]
+    if args.category:
+        cats = set(args.category)
+        shown = [f for f in shown if f["category"] in cats]
 
     if args.format == "json":
         json.dump(shown, sys.stdout, indent=2)
@@ -166,10 +170,12 @@ def _cmd_check(args: argparse.Namespace) -> int:
             if f["scope"] != scope:
                 scope = f["scope"]
                 print(f"\n{scope or '(estate)'}")
-            print(f"  {_SEV_ICON[f['severity']]} {f['rule']}  {f['detail']}")
+            print(f"  {_SEV_ICON[f['severity']]} {f['rule']}  [{f['category']}]  {f['detail']}")
             print(f"          {f['where']}")
         counts = {sev: sum(1 for f in findings if f["severity"] == sev) for sev in SEVERITIES}
         print("\n" + ", ".join(f"{counts[s]} {s}" for s in SEVERITIES))
+        by_cat = {c: sum(1 for f in findings if f["category"] == c) for c in CATEGORIES}
+        print("  " + " | ".join(f"{c} {by_cat[c]}" for c in CATEGORIES if by_cat[c]))
         hidden = len(findings) - len(shown)
         if hidden and not args.rule:
             print(f"{hidden} more below --severity {args.severity}")
@@ -220,6 +226,8 @@ def main(argv: list[str] | None = None) -> int:
                      help="lowest severity to display (default: warning)")
     chk.add_argument("--rule", action="append", metavar="ID",
                      help="only this rule, e.g. --rule TF003 (repeatable)")
+    chk.add_argument("--category", action="append", choices=CATEGORIES, metavar="NAME",
+                     help="only this category: " + ", ".join(CATEGORIES) + " (repeatable)")
     chk.add_argument("--format", choices=["text", "json"], default="text")
     chk.add_argument("--strict", action="store_true",
                      help="exit non-zero on warnings too, not just errors")

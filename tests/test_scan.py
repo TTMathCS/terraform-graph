@@ -17,7 +17,7 @@ from collections import deque
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tfgraph import hcl
-from tfgraph.checks import RULES, SEVERITIES
+from tfgraph.checks import CATEGORIES, RULES, SEVERITIES
 from tfgraph.redact import redact
 from tfgraph.render import render
 from tfgraph.scan import build, discover
@@ -393,7 +393,7 @@ class TestChecks(unittest.TestCase):
         cls.clean = build(FIXTURE)["findings"]
 
     def test_every_error_and_warning_rule_fires_on_the_broken_fixture(self):
-        expected = {r for r, (sev, _) in RULES.items() if sev in ("error", "warning")}
+        expected = {r for r, (sev, _c, _t) in RULES.items() if sev in ("error", "warning")}
         # TF006/TF007 need duplicate addresses and a cycle, covered separately
         expected -= {"TF006", "TF007"}
         self.assertEqual(set(), expected - self.messy,
@@ -408,6 +408,29 @@ class TestChecks(unittest.TestCase):
         warns = [f for f in self.clean if f["severity"] == "warning"]
         self.assertEqual({"TF100"}, {f["rule"] for f in warns})
         self.assertEqual(2, len(warns))
+
+    def test_every_rule_declares_a_valid_category(self):
+        for rule, (sev, cat, title) in RULES.items():
+            self.assertIn(sev, SEVERITIES, rule)
+            self.assertIn(cat, CATEGORIES, rule)
+            self.assertTrue(title, rule)
+
+    def test_findings_carry_their_category(self):
+        for f in build(MESSY)["findings"]:
+            self.assertIn(f["category"], CATEGORIES, f)
+
+    def test_best_practice_rules_fire(self):
+        """The non-breaking advice is the point of the feature; prove it works."""
+        fired = {f["rule"] for f in build(MESSY)["findings"]}
+        for rule in ("TF300", "TF301", "TF302", "TF303", "TF307", "TF309",
+                     "TF110", "TF111", "TF112", "TF113", "TF109"):
+            self.assertIn(rule, fired, rule)
+
+    def test_secret_identifiers_are_not_flagged_as_exposed_secrets(self):
+        """An id for a secret is not the secret: `output "x_secret_id"` whose
+        value is `...conn_secret_id` must stay quiet."""
+        rules = {f["rule"] for f in self.clean}
+        self.assertNotIn("TF303", rules)
 
     def test_findings_are_reachable_from_a_node(self):
         """Closing the issues dialog must not lose them: each finding names a

@@ -69,3 +69,54 @@ resource "null_resource" "runner" {
     command = "bash ${path.module}/../scripts/missing.sh"   # TF008
   }
 }
+
+# --- best-practice violations, all intentional -----------------------------
+
+variable "untyped" {              # TF300: no type
+  description = "anything goes"
+}
+
+variable "loose" {                # TF301: typed any
+  description = "no shape at all"
+  type        = any
+}
+
+variable "db_password" {          # TF302: secret input, not sensitive
+  description = "the database password"
+  type        = string
+}
+
+output "admin_password" {         # TF303: secret output, not sensitive
+  description = "leaks into plan output"
+  value       = google_sql_user.admin.password
+}
+
+resource "google_storage_bucket" "google_storage_bucket" {   # TF309
+  name          = "named-after-its-own-type"
+  location      = "EU"
+  force_destroy = true                                       # TF110
+}
+
+resource "google_sql_database_instance" "no_guard" {
+  name                = "unguarded"
+  database_version    = "POSTGRES_15"
+  deletion_protection = false                                # TF111
+}
+
+resource "google_storage_bucket_iam_member" "public" {       # TF112
+  bucket = "named-after-its-own-type"
+  role   = "roles/storage.objectViewer"
+  member = "allUsers"
+}
+
+resource "google_compute_instance" "counted" {
+  count        = length(var.zones)                           # TF307
+  name         = "vm-${count.index}"
+  machine_type = "e2-small"
+  zone         = element(var.zones, count.index)
+}
+
+variable "zones" {
+  description = "zones to spread across"
+  type        = list(string)
+}
