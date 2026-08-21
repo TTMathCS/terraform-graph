@@ -514,10 +514,10 @@ class GraphBuilder:
                 src_addr = f"data.{d.type}.{d.name}"
             else:
                 src_addr = f"{'output' if d.kind == 'output' else 'local'}.{d.name}"
-            self._wire(pid, md, nid, nid(src_addr), d.body, "ref")
+            self._wire(pid, md, nid, nid(src_addr), body=d.body, kind="ref")
 
         for call in md.calls:
-            self._wire(pid, md, nid, nid(f"module.{call.name}"), call.body, "input")
+            self._wire(pid, md, nid, nid(f"module.{call.name}"), body=call.body, kind="input")
 
         # recurse -------------------------------------------------------------
         for call in md.calls:
@@ -535,9 +535,9 @@ class GraphBuilder:
                 child_var = f"{pid}|{child_prefix}var.{arg}"
                 if child_var not in self.nodes:
                     continue
-                self._wire(pid, md, nid, child_var, expr, "input")
+                self._wire(pid, md, nid, child_var, body=expr, kind="input")
 
-    def _wire(self, pid: str, md: ModuleDef, nid, src_id: str, body: str, kind: str) -> None:
+    def _wire(self, pid: str, md: ModuleDef, nid, src_id: str, *, body: str, kind: str) -> None:
         """Turn traversals in *body* into edges leaving *src_id*."""
         for root, parts in hcl.traversals(body, self.known_types):
             target = None

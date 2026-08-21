@@ -5,6 +5,12 @@
 The parser is hand-written, so these assertions are the safety net: they pin
 the discovery heuristics, the nested-module addressing, and the reference
 chains that cross module boundaries.
+
+The redaction tests below contain credential-shaped strings. All of them are
+synthetic and authenticate nothing: `AKIAIOSFODNN7EXAMPLE` is AWS's own
+documented example key, the GitHub token is a run of `A`s that fails GitHub's
+checksum, and the rest are literals invented here. They exist because a
+redactor can only be tested against something that looks like a secret.
 """
 
 from __future__ import annotations

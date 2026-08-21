@@ -45,6 +45,11 @@ tfgraph = ["template.html"]
 [tool.ruff]
 target-version = "py39"
 line-length = 120
+# The example estates are input, not source: they exist to be scanned, and one
+# of them is deliberately broken. Linting them would mean "fixing" the very
+# things the health checks are meant to find. CI lints `tfgraph tests`; this
+# keeps a bare `ruff check .` agreeing with CI.
+extend-exclude = ["examples"]
 
 [tool.ruff.lint]
 select = [

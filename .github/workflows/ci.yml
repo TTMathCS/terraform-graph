@@ -74,7 +74,7 @@ jobs:
       # Pinned. An unpinned `pip install ruff` made the build depend on which
       # rules ruff defaulted to on the day it ran: it passed locally and failed
       # here. The rule set itself is pinned in pyproject.toml.
-      - run: pip install "ruff==0.15.8"
+      - run: pip install "ruff==0.16.4"
       - run: ruff check --no-cache tfgraph tests
       - name: The report UI must contain no HTML-injection sinks
         run: |

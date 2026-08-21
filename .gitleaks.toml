@@ -1,0 +1,29 @@
+# tfgraph is a static analyser for Terraform, so its own tree necessarily
+# contains credential-*shaped* strings: fixtures the health checks must flag,
+# and probes the redactor must strip. None of them authenticate anything.
+# Without this allowlist, every scanner run on this repository reports the
+# same handful of false positives.
+#
+# Scope is deliberately narrow — one fixture directory, plus regexes that match
+# only the exact synthetic literals. A real credential committed anywhere here
+# would still be reported.
+
+title = "tfgraph"
+
+[extend]
+useDefault = true
+
+[allowlist]
+  description = "synthetic fixtures and redaction probes"
+  paths = [
+    '''examples/messy-estate/.*''',
+  ]
+  regexes = [
+    '''hunter2''',
+    '''AKIAIOSFODNN7EXAMPLE''',
+    '''ghp_A{36}''',
+    '''xoxb-1234567890-abcdefghij''',
+    '''SuperSecret123!''',
+    '''TopSecret999''',
+    '''MIIEowIBAAKCAQEAxxxx''',
+  ]

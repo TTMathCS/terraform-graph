@@ -278,6 +278,9 @@ know. `--no-redact` exists for a local, private report and prints a warning.
 > telltale attribute name and no recognisable shape can still get through.
 > Review a report before publishing it somewhere public.
 
+The full threat model — what each limit is for, and what is deliberately *not*
+defended against — is in [SECURITY.md](SECURITY.md).
+
 **Hostile `.tf` content cannot execute — structurally.** The report contains
 **no HTML-injection sinks at all**: no `innerHTML`, no `document.write`, no
 `eval`. Every label, path and source token is emitted as a DOM text node, so
@@ -445,6 +448,7 @@ depend on which rules ruff shipped that week.
 | `tfgraph/scan.py` | discovery, module instantiation, graph building |
 | `tfgraph/services.py` | resource type → service and category |
 | `tfgraph/redact.py` | credential stripping |
+| `tfgraph/checks.py` | the health-check rules |
 | `tfgraph/render.py` | 27 lines: inline the IR into the template |
 | `tfgraph/template.html` | the entire UI |
 
@@ -457,6 +461,7 @@ nothing else.
   a flow diagram
 - [docs/landscape.md](docs/landscape.md) — the market, measured tool by tool
 - [docs/architecture.md](docs/architecture.md) — the design decisions
+- [SECURITY.md](SECURITY.md) — threat model, and how to report a vulnerability
 
 ---
 

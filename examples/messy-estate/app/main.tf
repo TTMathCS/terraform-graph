@@ -30,6 +30,7 @@ resource "google_storage_bucket" "orphan" {   # TF107: no edges either way
 
 resource "google_sql_user" "admin" {          # TF106: hardcoded credential
   name     = "admin"
+  # Fake. A placeholder so TF106 fires and the redactor has a target.
   password = "hunter2-in-plaintext"
   instance = "some-instance"
 }
