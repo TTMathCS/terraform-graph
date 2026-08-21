@@ -59,6 +59,14 @@ aside{background:var(--panel);overflow:auto;flex-shrink:0}
 #sheet .fnd .rid{font:11px ui-monospace,Menlo,monospace;color:var(--muted);flex-shrink:0}
 #sheet .fnd .loc{font:10.5px ui-monospace,Menlo,monospace;color:var(--muted);margin-top:2px}
 #sheet .grp{margin-top:14px;font-weight:700;font-size:12px}
+.issuedot{width:7px;height:7px;border-radius:50%;flex-shrink:0;margin-left:auto}
+.issuedot.error{background:var(--security)}
+.issuedot.warning{background:var(--observability)}
+#detail .sev{font-size:9px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;
+  padding:1px 5px;border-radius:4px;flex-shrink:0;min-width:0}
+#detail .sev.error{background:var(--security);color:#fff}
+#detail .sev.warning{background:var(--observability);color:#fff}
+#detail .sev.info{background:var(--line);color:var(--muted)}
 #sheet .filt{display:flex;gap:5px;margin:10px 0}
 #sheet .filt button{font:inherit;font-size:11px;padding:2px 9px;border-radius:20px;
   border:1px solid var(--line);background:var(--panel);color:var(--muted);cursor:pointer}
@@ -558,6 +566,11 @@ function draw() {
       const b = el('text', {class: 'badge', x: BW - 12, y: 20, 'text-anchor': 'end'});
       b.textContent = '▸'; g.appendChild(b);
     }
+    const sev = isGroup(id) ? null : worstFor(id);
+    if (sev && sev !== 'info') {
+      g.appendChild(el('circle', {cx: BW - 11, cy: BH - 12, r: 4.5,
+                                  fill: sev === 'error' ? 'var(--security)' : 'var(--observability)'}));
+    }
     const tt = el('title'); tt.textContent = n.path || id; g.appendChild(tt);
     g.onclick = ev => { ev.stopPropagation(); select(id); };
     g.ondblclick = ev => { ev.stopPropagation(); if (hasKids(id)) enter(id); };
@@ -673,6 +686,13 @@ function row(host, id, d) {
   const ct = document.createElement('span'); ct.className = 'ct';
   if (kk.length) ct.textContent = kk.length;
   r.appendChild(tw); r.appendChild(dot); r.appendChild(nm); r.appendChild(ct);
+  const sev = worstFor(id);
+  if (sev && sev !== 'info') {
+    const m = document.createElement('span');
+    m.className = 'issuedot ' + sev;
+    m.title = 'has ' + sev + '-level findings';
+    r.appendChild(m);
+  }
   r.onclick = () => reveal(id);
   r.ondblclick = () => { if (kk.length) enter(id); };
   host.appendChild(r);
@@ -784,6 +804,23 @@ function detail() {
     };
     wrap.appendChild(head); wrap.appendChild(pre);
     d.appendChild(wrap);
+  }
+
+  const mine = ownFindings(selected);
+  if (mine.length) {
+    h2('Problems (' + mine.length + ')');
+    const ul = document.createElement('ul'); ul.className = 'lst';
+    for (const f of mine.slice().sort((a, b) => WORST[a.severity] - WORST[b.severity])) {
+      const li = document.createElement('li');
+      const sv = document.createElement('span');
+      sv.className = 'sev ' + f.severity; sv.textContent = f.severity;
+      const tx = document.createElement('span'); tx.textContent = f.rule + '  ' + f.detail;
+      li.append(sv, tx);
+      li.title = 'Open the full issues list';
+      li.onclick = () => showSheet(renderIssues);
+      ul.appendChild(li);
+    }
+    d.appendChild(ul);
   }
 
   list('Depends on', out.get(selected), 'out');
@@ -920,6 +957,12 @@ svg.addEventListener('wheel', e => {
 svg.addEventListener('click', () => { if (selected) { selected = null; draw(); detail(); tree(); } });
 document.addEventListener('keydown', e => {
   const typing = /input|textarea/i.test(e.target.tagName);
+  // A dialog swallows Escape. Otherwise dismissing the issues sheet also
+  // walked the graph up a level and cleared the selection behind it.
+  if (e.key === 'Escape' && !overlay.hidden) { overlay.hidden = true; return; }
+  if (e.key === 'Escape' && results.style.display === 'block') {
+    results.style.display = 'none'; return;
+  }
   if (e.key === 'Escape' && scope !== null) enter(parentOf(scope));
   if (e.key === 'f' && !typing) fit();
   if (e.key === 'g' && !typing) document.querySelector('#filters .chip').click();
@@ -928,7 +971,6 @@ document.addEventListener('keydown', e => {
   if (e.key === ']' && !typing) document.getElementById('btn-detail').click();
   if (e.key === '?' && !typing) { e.preventDefault(); showHelp(); }
   if (e.key === 'i' && !typing) document.getElementById('btn-issues').click();
-  if (e.key === 'Escape' && !overlay.hidden) { overlay.hidden = true; }
   if (e.key === '/' && !typing) { e.preventDefault(); searchBox.focus(); }
 });
 
@@ -1044,6 +1086,47 @@ document.getElementById('btn-help').onclick = showHelp;
 
 /* ---------- findings ---------- */
 const FINDINGS = DATA.findings || [];
+
+/* Attach each finding to the node it concerns, so problems stay reachable
+   from the graph, the tree and the detail panel - not only from a modal the
+   reader has already dismissed. Matches on file:line first, then on a
+   project/module path for whole-directory findings such as "no backend". */
+const findingsFor = new Map();
+(function indexFindings() {
+  const byFile = new Map(), byPath = new Map();
+  for (const n of DATA.nodes) {
+    if (n.file) { if (!byFile.has(n.file)) byFile.set(n.file, []); byFile.get(n.file).push(n.id); }
+    if (n.path) { if (!byPath.has(n.path)) byPath.set(n.path, []); byPath.get(n.path).push(n.id); }
+  }
+  const attach = (id, f) => {
+    if (!findingsFor.has(id)) findingsFor.set(id, []);
+    findingsFor.get(id).push(f);
+  };
+  for (const f of FINDINGS) {
+    // the precise node(s) at that file:line, plus the directory node the
+    // finding belongs to, so a shared module shows a marker even when the
+    // exact line resolved to a variable that the tree does not display
+    const ids = [...new Set([
+      ...(byFile.get(f.where) || []),
+      ...(byPath.get(f.where) || []),
+      ...(byPath.get(f.scope) || []),
+    ])];
+    for (const id of ids) attach(id, f);
+    f._nodes = ids;
+  }
+})();
+const WORST = {error: 0, warning: 1, info: 2};
+function worstFor(id) {
+  /* the most severe finding on this node or anything inside it */
+  let best = null;
+  for (const d of descendants(id)) {
+    for (const f of (findingsFor.get(d) || [])) {
+      if (best === null || WORST[f.severity] < WORST[best]) best = f.severity;
+    }
+  }
+  return best;
+}
+function ownFindings(id) { return findingsFor.get(id) || []; }
 const SEV_ORDER = {error: 0, warning: 1, info: 2};
 let sevFloor = FINDINGS.some(f => f.severity !== 'info') ? 1 : 2;
 
@@ -1103,6 +1186,11 @@ function renderIssues(d) {
       hd.append(sv, rid, txt);
       const loc = document.createElement('div'); loc.className = 'loc'; loc.textContent = f.where;
       row.append(hd, loc);
+      if (f._nodes && f._nodes.length) {
+        row.style.cursor = 'pointer';
+        row.title = 'Show this in the graph';
+        row.onclick = () => { overlay.hidden = true; reveal(f._nodes[0]); };
+      }
       d.appendChild(row);
     }
   }
@@ -1146,7 +1234,8 @@ function readHash() {
   }));
   restoring = true;
   try {
-    if (q.sel && (N.has(q.sel))) { reveal(q.sel); return true; }
+    if (q.issues === '1' && FINDINGS.length) showSheet(renderIssues);
+  if (q.sel && (N.has(q.sel))) { reveal(q.sel); return true; }
     if (q.at && (N.has(q.at) || isGroup(q.at))) { enter(q.at); return true; }
   } finally { restoring = false; }
   return false;

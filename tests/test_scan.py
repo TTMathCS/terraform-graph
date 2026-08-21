@@ -409,6 +409,21 @@ class TestChecks(unittest.TestCase):
         self.assertEqual({"TF100"}, {f["rule"] for f in warns})
         self.assertEqual(2, len(warns))
 
+    def test_findings_are_reachable_from_a_node(self):
+        """Closing the issues dialog must not lose them: each finding names a
+        file:line or a directory the report can attach to a node."""
+        g = build(MESSY)
+        files = {n["file"] for n in g["nodes"] if n.get("file")}
+        paths = {n["path"] for n in g["nodes"] if n.get("path")}
+        for f in g["findings"]:
+            self.assertTrue(f["where"] in files or f["where"] in paths
+                            or f["scope"] in paths,
+                            f"finding not attachable to any node: {f}")
+
+    def test_scope_is_a_readable_path_never_a_node_id(self):
+        for f in build(MESSY)["findings"]:
+            self.assertFalse(f["scope"].startswith(("p:", "m:", "s:")), f)
+
     def test_findings_carry_a_usable_location(self):
         for f in build(MESSY)["findings"]:
             self.assertTrue(f["where"], f)

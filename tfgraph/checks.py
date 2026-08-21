@@ -198,6 +198,11 @@ def _graph_checks(graph: dict) -> list[Finding]:
     out: list[Finding] = []
     nodes = {n["id"]: n for n in graph["nodes"]}
 
+    def scope_of(node: dict) -> str:
+        """Readable project label, never a raw node id."""
+        proj = nodes.get(node.get("project") or "", {})
+        return proj.get("path") or node.get("path") or ""
+
     dep = [e for e in graph["edges"] if e["kind"] in ("ref", "input", "depends_on")]
     adj: dict[str, list[str]] = {}
     for e in dep:
@@ -224,7 +229,7 @@ def _graph_checks(graph: dict) -> list[Finding]:
                 loop = " -> ".join(p.split("|")[-1] for p in [*path[i:], nxt])
                 out.append(_f("TF007", f"cycle: {loop}",
                               nodes.get(nxt, {}).get("file", nxt),
-                              nodes.get(nxt, {}).get("project", "")))
+                              scope_of(nodes.get(nxt, {}))))
                 colour[nxt] = 2
                 continue
             if colour.get(nxt) is None:
@@ -237,7 +242,7 @@ def _graph_checks(graph: dict) -> list[Finding]:
         _f("TF107",
            f"{n['label']} neither references anything nor is referenced; "
            f"often fine, but worth confirming it is still needed",
-           n.get("file", ""), n.get("project", ""))
+           n.get("file", ""), scope_of(n))
         for n in graph["nodes"] if n["kind"] == "resource" and n["id"] not in linked)
 
     instantiated = {e["source"] for e in graph["edges"] if e["kind"] == "instantiates"}

@@ -178,8 +178,18 @@ Exit code is 1 if any **error** is found, `--strict` to fail on warnings too,
 `--exit-zero` for advisory use. `--format json` for machines, `--rule TF003` to
 focus, `--severity info` to see everything, `--list-rules` to print the lot.
 
-The same findings appear in the HTML report behind the **issues** button
-(`i`), grouped by project and filterable by severity:
+The same findings appear in the HTML report, and they stay reachable after you
+dismiss the dialog — a problem you closed is not a problem you lost:
+
+- the **issues** button in the header, or `i`
+- a coloured dot on any node in the graph or row in the tree that has findings
+- a **Problems** section in the detail panel of the selected node
+- clicking a finding jumps the graph to the node it concerns
+- `#issues=1` on the report URL opens it directly
+
+![Problems on a node](docs/img/11-node-problems.png)
+
+Grouped by project and filterable by severity:
 
 ![Issues panel](docs/img/10-issues.png)
 
