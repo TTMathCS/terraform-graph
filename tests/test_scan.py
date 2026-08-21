@@ -659,6 +659,47 @@ class TestCli(unittest.TestCase):
         self.assertIsNotNone(declared)
         self.assertEqual(__version__, declared.group(1))
 
+    def _cli(self, *args):
+        import subprocess
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return subprocess.run(["python3", "-m", "tfgraph", *args],
+                              cwd=root, capture_output=True, text=True)
+
+    def test_bare_path_runs_everything(self):
+        """`tfgraph <path>` with no subcommand must scan, check and report."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "r.html")
+            p = self._cli(FIXTURE, "-o", out)
+            self.assertEqual(0, p.returncode, p.stderr)
+            self.assertIn("problems", p.stdout)
+            self.assertIn("projects", p.stdout)
+            self.assertIn("wrote", p.stdout)
+            self.assertTrue(os.path.getsize(out) > 100_000)
+
+    def test_bare_path_and_scan_agree(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, "a.html"), os.path.join(d, "b.html")
+            self._cli(FIXTURE, "-o", a)
+            self._cli("scan", FIXTURE, "-o", b)
+            with open(a) as fa, open(b) as fb:
+                self.assertEqual(fa.read(), fb.read())
+
+    def test_flag_before_path_still_defaults_to_run(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "r.html")
+            p = self._cli("-o", out, FIXTURE)
+            self.assertEqual(0, p.returncode, p.stderr)
+            self.assertTrue(os.path.exists(out))
+
+    def test_mistyped_subcommand_suggests_the_real_one(self):
+        p = self._cli("scna", FIXTURE)
+        self.assertEqual(2, p.returncode)
+        self.assertIn("did you mean", p.stderr)
+        self.assertIn("scan", p.stderr)
+
     def test_version_flag(self):
         import subprocess
 

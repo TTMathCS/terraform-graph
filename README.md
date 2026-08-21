@@ -11,14 +11,40 @@ Python 3 and nothing else.
 
 ## Quick start
 
+One command does everything — scan the code, report problems, write the report:
+
 ```bash
 git clone https://github.com/TTMathCS/terraform-graph
 cd terraform-graph
 
-./tfgraph-cli list /path/to/your/infra              # inventory - check this first
-./tfgraph-cli scan /path/to/your/infra -o infra.html
-open infra.html
+./tfgraph-cli /path/to/your/infra
 ```
+
+```
+scanned /path/to/your/infra
+  6 projects, 49 resources, 11 shared modules, 21 module calls, 6 scripts, 297 dependencies
+
+problems: 2 warning, 120 info
+
+  10-network
+    W TF100  [maintainability]  variable "env" is declared but never referenced
+            10-network/variables.tf:11
+
+  120 more below --severity warning
+
+wrote tfgraph.html
+```
+
+Point it at several repositories and add `--open` if you want the browser to
+come up:
+
+```bash
+./tfgraph-cli ~/src/net ~/src/data ~/src/app -o estate.html --open
+```
+
+There are focused subcommands too, for scripting and CI — `scan` (report only),
+`check` (problems only, with exit codes), `list` (inventory only) — but you
+never need them for everyday use.
 
 Or install it properly — still no third-party dependencies:
 

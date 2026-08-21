@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import sys
+import webbrowser
 from collections import Counter
 
 from . import __version__
@@ -32,13 +34,100 @@ def _disp(p: str, paths: list[str]) -> str:
     return (best or p).replace(os.sep, "/")
 
 
+COMMANDS = ("run", "scan", "check", "list")
+
+
 def _check_paths(paths: list[str]) -> list[str] | None:
     bad = [p for p in paths if not os.path.isdir(p)]
     if bad:
         for p in bad:
             print(f"error: {p} is not a directory", file=sys.stderr)
+            # A bare word that is not a path is usually a mistyped command,
+            # since the subcommand is optional and everything else is a path.
+            if os.sep not in p and not p.startswith("."):
+                near = difflib.get_close_matches(p, COMMANDS, n=1, cutoff=0.6)
+                if near:
+                    print(f"       did you mean `tfgraph {near[0]}`?", file=sys.stderr)
         return None
     return [os.path.normpath(p) for p in paths]
+
+
+def _print_findings(findings: list, severity: str, limit: int | None = None) -> None:
+    floor = SEVERITIES.index(severity)
+    shown = [f for f in findings if SEVERITIES.index(f["severity"]) <= floor]
+    order = {s: i for i, s in enumerate(SEVERITIES)}
+    shown.sort(key=lambda f: (f["scope"], order[f["severity"]], f["rule"], f["where"]))
+    if limit is not None and len(shown) > limit:
+        shown, clipped = shown[:limit], len(shown) - limit
+    else:
+        clipped = 0
+    scope = object()
+    for f in shown:
+        if f["scope"] != scope:
+            scope = f["scope"]
+            print(f"\n  {scope or '(estate)'}")
+        print(f"    {_SEV_ICON[f['severity']]} {f['rule']}  [{f['category']}]  {f['detail']}")
+        print(f"            {f['where']}")
+    if clipped:
+        print(f"\n  ... {clipped} more, see `tfgraph check`")
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    """The no-subcommand default: scan, check and write the report in one go."""
+    roots = _check_paths(args.paths)
+    if roots is None:
+        return 2
+
+    graph = build(roots, args.exclude, redact_secrets=not args.no_redact)
+    projects = [n for n in graph["nodes"] if n["kind"] == "project"]
+    if not projects:
+        print(f"error: found no Terraform root modules under {', '.join(roots)}\n"
+              f"       a root module is a directory with a backend or provider block "
+              f"that no other module imports", file=sys.stderr)
+        return 1
+
+    kinds = Counter(n["kind"] for n in graph["nodes"])
+    edges = Counter(e["kind"] for e in graph["edges"])
+    print("scanned " + (roots[0] if len(roots) == 1 else f"{len(roots)} paths"))
+    if len(roots) > 1:
+        for r in roots:
+            print(f"    {r}")
+    print(f"  {kinds['project']} projects, {kinds['resource']} resources, "
+          f"{kinds['moduledef']} shared modules, {kinds['module']} module calls, "
+          f"{kinds['script']} scripts, "
+          f"{edges['ref'] + edges['input'] + edges['depends_on']} dependencies")
+    if edges.get("remote_state"):
+        print(f"  {edges['remote_state']} cross-project links")
+    if graph.get("redactions"):
+        print(f"  {graph['redactions']} suspected secret(s) redacted from the report")
+
+    findings = graph.get("findings") or []
+    counts = {sev: sum(1 for f in findings if f["severity"] == sev) for sev in SEVERITIES}
+    if findings:
+        print("\nproblems: " + ", ".join(f"{counts[s]} {s}" for s in SEVERITIES if counts[s]))
+        _print_findings(findings, args.severity, limit=args.max_problems)
+        hidden = sum(counts[s] for s in SEVERITIES
+                     if SEVERITIES.index(s) > SEVERITIES.index(args.severity))
+        if hidden:
+            print(f"\n  {hidden} more below --severity {args.severity}")
+    else:
+        print("\nproblems: none")
+
+    out = args.output or "tfgraph.html"
+    title = args.title or (os.path.basename(os.path.abspath(roots[0]))
+                           if len(roots) == 1 else f"{len(roots)} repositories")
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(render(graph, title))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(graph, fh, indent=2)
+        print(f"\nwrote {out} and {args.json}")
+    else:
+        print(f"\nwrote {out}")
+
+    if args.open:
+        webbrowser.open("file://" + os.path.abspath(out))
+    return 0
 
 
 def _cmd_scan(args: argparse.Namespace) -> int:
@@ -199,7 +288,26 @@ def main(argv: list[str] | None = None) -> int:
                     "drill-down dependency graph. Reads .tf files directly: no "
                     "terraform init, no providers, no cloud credentials.")
     ap.add_argument("--version", action="version", version=f"tfgraph {__version__}")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd", required=False, metavar="COMMAND")
+
+    run = sub.add_parser(
+        "run", help="scan, check and write the report (this is the default)")
+    for pr in (run,):
+        pr.add_argument("paths", nargs="*", default=["."], metavar="PATH",
+                        help="one or more directories to scan (default: .)")
+        pr.add_argument("-o", "--output", help="report path (default: tfgraph.html)")
+        pr.add_argument("--json", help="also write the graph IR here")
+        pr.add_argument("--title", help="title shown in the report")
+        pr.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                        help="skip directories matching this glob (repeatable)")
+        pr.add_argument("--severity", choices=SEVERITIES, default="warning",
+                        help="lowest severity to print (default: warning)")
+        pr.add_argument("--max-problems", type=int, default=25, metavar="N",
+                        help="stop printing after N problems (default: 25)")
+        pr.add_argument("--no-redact", action="store_true",
+                        help="embed Terraform source verbatim; do not publish the result")
+        pr.add_argument("--open", action="store_true", help="open the report when done")
+    run.set_defaults(fn=_cmd_run)
 
     s = sub.add_parser("scan", help="build the graph and write HTML (or JSON)")
     s.add_argument("paths", nargs="*", default=["."], metavar="PATH",
@@ -244,7 +352,22 @@ def main(argv: list[str] | None = None) -> int:
                    help="skip directories matching this glob (repeatable)")
     lst.set_defaults(fn=_cmd_list)
 
+    # `tfgraph ~/infra` should just work, so a leading argument that is not a
+    # known subcommand is treated as a path and the default command is
+    # inserted. A mistyped subcommand therefore surfaces as "not a directory",
+    # which _check_paths turns into a "did you mean" hint.
+    argv = list(sys.argv[1:] if argv is None else argv)
+    known = set(sub.choices)
+    global_flags = ("-h", "--help", "--version")
+    if (not argv
+            or (argv[0] not in known and not argv[0].startswith("-"))
+            or (argv[0].startswith("-") and argv[0] not in global_flags)):
+        argv = ["run", *argv]
+
     args = ap.parse_args(argv)
+    if args.cmd is None:
+        ap.print_help()
+        return 2
     try:
         return args.fn(args)
     except BrokenPipeError:
