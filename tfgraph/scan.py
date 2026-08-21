@@ -81,7 +81,7 @@ class ModuleDef:
 
 
 def _read(path: str) -> str:
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+    with open(path, encoding="utf-8", errors="replace") as fh:
         return fh.read()
 
 
@@ -102,7 +102,7 @@ def _read_safe(path: str) -> tuple[str, str | None]:
         return "", f"{path}: cannot read ({exc.strerror or exc})"
 
 
-def _literal_attr(block: "hcl.Block", src: str, name: str) -> str | None:
+def _literal_attr(block: hcl.Block, src: str, name: str) -> str | None:
     """Pull a simple ``name = "value"`` out of *block*'s own body.
 
     Scans the cleaned body - where comments and string contents are blanked but
@@ -180,7 +180,7 @@ def parse_dir(d: str) -> ModuleDef:
                 md.calls.append(ModuleCall(
                     name=b.labels[0], source=source, line=b.line, end_line=b.end_line,
                     file=path, body=b.body, raw=raw,
-                    count_expr=bool(re.search(r"^\s*(count|for_each)\s*=", b.body, re.M)),
+                    count_expr=bool(re.search(r"^\s*(count|for_each)\s*=", b.body, re.MULTILINE)),
                 ))
             elif b.type == "terraform":
                 for c in b.children:
@@ -211,10 +211,11 @@ def label_roots(paths: list[str]) -> list[tuple[str, str]]:
     norm = [os.path.normpath(os.path.abspath(p)) for p in paths]
     names = [os.path.basename(p) or p for p in norm]
     out = []
-    for p, n in zip(norm, names):
-        if names.count(n) > 1:
-            n = os.path.join(os.path.basename(os.path.dirname(p)), n).replace(os.sep, "/")
-        out.append((p, n))
+    for path, name in zip(norm, names):
+        label = name
+        if names.count(name) > 1:
+            label = os.path.join(os.path.basename(os.path.dirname(path)), name).replace(os.sep, "/")
+        out.append((path, label))
     return out
 
 
@@ -235,8 +236,8 @@ def discover(paths, exclude: list[str] | None = None):
         return any(fnmatch.fnmatch(path, pat) or fnmatch.fnmatch(os.path.basename(path), pat)
                    for pat in exclude)
 
-    for root in paths:
-        root = os.path.normpath(os.path.abspath(root))
+    for raw_root in paths:
+        root = os.path.normpath(os.path.abspath(raw_root))
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames
                            if d not in TF_SKIP_DIRS and not d.startswith(".")
@@ -322,7 +323,8 @@ class GraphBuilder:
             self.redactions += n
         lines = raw.splitlines()
         if len(lines) > MAX_SNIPPET_LINES:
-            lines = lines[:MAX_SNIPPET_LINES] + [f"... {len(raw.splitlines()) - MAX_SNIPPET_LINES} more lines"]
+            hidden = len(lines) - MAX_SNIPPET_LINES
+            lines = [*lines[:MAX_SNIPPET_LINES], f"... {hidden} more lines"]
         text = "\n".join(lines)
         ix = self._source_ix.get(text)
         if ix is None:
@@ -369,7 +371,7 @@ class GraphBuilder:
     def unresolved(self) -> list[str]:
         """Local module sources that point outside every scanned path."""
         out = set()
-        for d, md in self.defs.items():
+        for md in self.defs.values():
             for call in md.calls:
                 if call.source.startswith(("./", "../")) and not call.resolved_dir:
                     out.add(f"{self.rel(call.file)}:{call.line}  module \"{call.name}\" "
@@ -536,9 +538,8 @@ class GraphBuilder:
                 target = nid(f"data.{parts[0]}.{parts[1]}")
             elif root in hcl.SCOPES:
                 continue
-            elif parts:
-                if md.find("resource", root, parts[0]):
-                    target = nid(f"{root}.{parts[0]}")
+            elif parts and md.find("resource", root, parts[0]):
+                target = nid(f"{root}.{parts[0]}")
             if target:
                 self.add_edge(src_id, target, kind)
 

@@ -20,11 +20,17 @@ cd terraform-graph
 open infra.html
 ```
 
-Put it on your PATH once and forget where the repo lives:
+Or install it properly — still no third-party dependencies:
+
+```bash
+pip install git+https://github.com/TTMathCS/terraform-graph
+tfgraph scan ~/work/infra -o infra.html
+```
+
+Or symlink the launcher, if you would rather not install anything at all:
 
 ```bash
 ln -s "$PWD/tfgraph-cli" ~/bin/tfgraph
-tfgraph scan ~/work/infra -o infra.html
 ```
 
 Try it on the bundled fixture before pointing it at real code:
@@ -327,11 +333,15 @@ Nothing to install, so infrastructure docs that cannot drift are three lines:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests -v     # 62 tests, stdlib only
+python3 -m unittest discover -s tests -v     # 63 tests, stdlib only
 ```
 
-CI runs the suite on Python 3.9–3.13, scans both fixtures, and fails the build
-if the report gains an external URL or a non-stdlib import creeps in.
+CI runs the suite on Python 3.9–3.13, scans both fixtures, installs the wheel
+and runs the installed entry point, and fails the build if the report gains an
+external URL, an HTML-injection sink appears, or a non-stdlib import creeps in.
+Lint runs a **pinned** ruff against an **explicit** rule set in
+`pyproject.toml` — an unpinned linter with implicit defaults made the build
+depend on which rules ruff shipped that week.
 
 | File | Responsibility |
 |---|---|

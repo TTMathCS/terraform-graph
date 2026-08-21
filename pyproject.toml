@@ -1,0 +1,78 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tfgraph"
+version = "1.0.0"
+description = "Scan a tree of Terraform projects into an interactive, drill-down dependency graph as one self-contained HTML file"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { file = "LICENSE" }
+keywords = ["terraform", "opentofu", "graph", "visualization", "infrastructure-as-code"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Systems Administration",
+]
+# Deliberately empty: the stdlib-only promise is the point, and CI enforces it.
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/TTMathCS/terraform-graph"
+Issues = "https://github.com/TTMathCS/terraform-graph/issues"
+
+[project.scripts]
+tfgraph = "tfgraph.__main__:main"
+
+[tool.setuptools]
+packages = ["tfgraph"]
+
+[tool.setuptools.package-data]
+# The UI is a data file, not a module; without this an installed copy renders
+# nothing because render.py cannot find its template.
+tfgraph = ["template.html"]
+
+# Lint configuration lives here so the rule set is explicit and reproducible.
+# CI previously ran `pip install ruff` with ruff's default select, which meant
+# the build depended on whichever rules ruff happened to enable by default that
+# month - it passed locally and failed on the runner. The version is pinned in
+# the workflow; the rules are pinned here.
+
+[tool.ruff]
+target-version = "py39"
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "F",      # pyflakes
+    "W",      # pycodestyle warnings
+    "I",      # import sorting
+    "UP",     # pyupgrade
+    "B",      # bugbear
+    "SIM",    # simplify
+    "ISC",    # implicit string concatenation
+    "PERF",   # performance
+    "PL",     # pylint
+    "FURB",   # refurb
+    "RUF",    # ruff-specific
+]
+ignore = [
+    "PLR0911", "PLR0912", "PLR0913", "PLR0915",  # branch/arg/return counts
+    "PLR2004",                                    # magic values in comparisons
+    "E741",                                       # short loop names are fine here
+    # Splitting a long provider regex across adjacent string literals is
+    # clearer than one 300-character line. ISC004 - the unparenthesised case
+    # inside a collection, which really does read like a missing comma - stays
+    # enabled.
+    "ISC001", "ISC002",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests import lazily inside test methods on purpose, to keep each case
+# self-contained and readable.
+"tests/*" = ["PLC0415", "SIM115", "PLW1510"]

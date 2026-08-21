@@ -19,14 +19,13 @@ def _disp(p: str, paths: list[str]) -> str:
     p = os.path.abspath(p)
     multi = len(paths) > 1
     best = None
-    for base in paths:
-        base = os.path.abspath(base)
+    for raw_base in paths:
+        base = os.path.abspath(raw_base)
         if p == base or p.startswith(base + os.sep):
             rel = os.path.relpath(p, base)
-            if rel == ".":
-                cand = os.path.basename(base)
-            else:
-                cand = os.path.join(os.path.basename(base), rel) if multi else rel
+            cand = (os.path.basename(base) if rel == "."
+                    else os.path.join(os.path.basename(base), rel) if multi
+                    else rel)
             if best is None or len(cand) < len(best):
                 best = cand
     return (best or p).replace(os.sep, "/")

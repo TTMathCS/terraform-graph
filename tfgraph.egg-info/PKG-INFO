@@ -1,0 +1,401 @@
+Metadata-Version: 2.4
+Name: tfgraph
+Version: 1.0.0
+Summary: Scan a tree of Terraform projects into an interactive, drill-down dependency graph as one self-contained HTML file
+License: MIT License
+        
+        Copyright (c) 2026 TTMathCS
+        
+        Permission is hereby granted, free of charge, to any person obtaining a copy
+        of this software and associated documentation files (the "Software"), to deal
+        in the Software without restriction, including without limitation the rights
+        to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+        copies of the Software, and to permit persons to whom the Software is
+        furnished to do so, subject to the following conditions:
+        
+        The above copyright notice and this permission notice shall be included in all
+        copies or substantial portions of the Software.
+        
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+        AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+        OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+        SOFTWARE.
+        
+Project-URL: Homepage, https://github.com/TTMathCS/terraform-graph
+Project-URL: Issues, https://github.com/TTMathCS/terraform-graph/issues
+Keywords: terraform,opentofu,graph,visualization,infrastructure-as-code
+Classifier: Development Status :: 5 - Production/Stable
+Classifier: Environment :: Console
+Classifier: Intended Audience :: System Administrators
+Classifier: License :: OSI Approved :: MIT License
+Classifier: Programming Language :: Python :: 3
+Classifier: Topic :: System :: Systems Administration
+Requires-Python: >=3.9
+Description-Content-Type: text/markdown
+License-File: LICENSE
+Dynamic: license-file
+
+# tfgraph
+
+**Scan a tree of Terraform projects and get an interactive, drill-down dependency graph as a single self-contained HTML file.**
+
+No `terraform init`. No providers. No cloud credentials. No `pip install`.
+Python 3 and nothing else.
+
+![Estate overview](docs/img/01-estate.png)
+
+---
+
+## Quick start
+
+```bash
+git clone https://github.com/TTMathCS/terraform-graph
+cd terraform-graph
+
+./tfgraph-cli list /path/to/your/infra              # inventory - check this first
+./tfgraph-cli scan /path/to/your/infra -o infra.html
+open infra.html
+```
+
+Put it on your PATH once and forget where the repo lives:
+
+```bash
+ln -s "$PWD/tfgraph-cli" ~/bin/tfgraph
+tfgraph scan ~/work/infra -o infra.html
+```
+
+Try it on the bundled fixture before pointing it at real code:
+
+```bash
+./tfgraph-cli scan examples/gcp-estate -o /tmp/estate.html
+```
+
+---
+
+## Why this exists
+
+Every other open-source Terraform visualiser works on **one root module at a
+time**, and most need a working `terraform init` — which means the provider
+registry, and usually cloud credentials. The landscape was
+[measured tool by tool](docs/landscape.md#4b-measured-not-read-what-these-tools-actually-do),
+not read off their READMEs:
+
+| | runs without `init` | follows nested modules | crosses module boundaries | scans a whole tree |
+|---|:---:|:---:|:---:|:---:|
+| `terraform graph` | ✗ | ✓ | ✗ | ✗ |
+| InfraMap | ✓ | ✗ | ✗ | ✗ |
+| TerraVision | ✗ | ✓ | ✗ | ✗ |
+| terraform-graph-beautifier | ✗ | ✓ | ✗ | ✗ |
+| Rover (last release 2022) | ✗ | ✓ | ✗ | ✗ |
+| **tfgraph** | **✓** | **✓** | **✓** | **✓** |
+
+---
+
+## What you get
+
+### Estate → project → module → resource
+
+Four levels, each a real dependency graph of that scope. Double-click to drill
+in, `Esc` to come back up. Arrows point **at the dependency**.
+
+The estate lays projects, shared modules and scripts out as peers — not as a
+chain — because independent projects are not a pipeline:
+
+![Estate overview](docs/img/01-estate.png)
+
+Inside a project, select anything to isolate its dependencies. Everything
+unrelated dims:
+
+![Project level with a selection](docs/img/02-project.png)
+
+### The actual Terraform source
+
+The detail panel is not a summary. It shows the real HCL for the selected
+block — syntax-highlighted, with its `file:line` and a copy button — then every
+inbound and outbound dependency as a clickable list:
+
+![Source panel](docs/img/03-source.png)
+
+### Nested modules, to any depth
+
+Modules are instantiated per project and addressed exactly the way Terraform
+addresses them. A child module's children are just another level down:
+
+![Nested module](docs/img/04-nested.png)
+
+```
+p:50-app-serving|module.mig.module.template.google_compute_instance_template.this
+```
+
+The same shared module used by two projects yields two independent instances.
+
+### Dependencies survive module boundaries
+
+This is the part nothing else does. A reference chain is not cut at a module
+call — the child's `var.x` is wired to whatever the parent passed in, so a real
+path exists from a nested resource to the sibling module that produced the
+value:
+
+```
+module.lb.module.backend.google_compute_backend_service.this
+  → module.lb.module.backend.var.health_check_id
+  → module.lb.var.health_check_id
+  → module.mig.output.health_check_id
+  → module.mig.google_compute_health_check.this
+```
+
+### Shared-module blast radius
+
+Even when projects share no state, they share code. Select a shared module to
+see exactly which projects break if you change it:
+
+![Blast radius](docs/img/05-blast-radius.png)
+
+### Search, legend, themes
+
+`/` focuses search; it matches names, paths and services across the whole
+estate and jumps you straight there:
+
+![Search](docs/img/07-search.png)
+
+`legend` explains every colour and line style, generated from what your estate
+actually contains:
+
+![Legend](docs/img/06-legend.png)
+
+Light, dark, or follow the system — the choice sticks:
+
+![Dark theme](docs/img/08-dark.png)
+
+### Crowded levels stay readable
+
+Past 28 siblings, a level collapses into one bucket per service, which you open
+like any other node. Toggle it off in the header:
+
+![Grouping](docs/img/09-grouping.png)
+
+Without this, 180 peer resources laid out as a single column 11,860px tall at
+0.12 zoom — labels rendering at 1.4px. Inside a bucket, wide layers wrap into
+sub-columns (3,586×904px for the same 180) and fit-to-view never zooms below a
+legible floor.
+
+---
+
+## Security
+
+The report embeds real Terraform source and is designed to be shared, so this
+matters more than it first appears.
+
+**Credentials are redacted by default.** Terraform files routinely contain
+hardcoded passwords and tokens. Two independent rules run before any snippet is
+stored:
+
+- **by attribute name** — `password`, `secret`, `token`, `api_key`,
+  `private_key`, `client_secret`, `connection_string` and friends
+- **by value shape** — AWS (`AKIA…`), GitHub, GitLab, Slack, npm and Google API
+  keys, JWTs, PEM private-key bodies, and `scheme://user:pass@host`
+
+Names that merely *reference* a secret (`secret_id`, `kms_key_id`,
+`secret_arn`) are deliberately left alone — redacting them would hide wiring
+and protect nothing.
+
+```
+resource "google_sql_user" "admin" {
+  name     = "admin"
+  password = "<redacted by tfgraph>"
+}
+```
+
+Redaction happens when the snippet is interned, so **the JSON IR is as safe as
+the HTML**. The run prints how many redactions it made and the report shows a
+banner, because a redacted snippet is not verbatim Terraform and readers should
+know. `--no-redact` exists for a local, private report and prints a warning.
+
+> **This reduces exposure; it is not a guarantee.** A credential with no
+> telltale attribute name and no recognisable shape can still get through.
+> Review a report before publishing it somewhere public.
+
+**Hostile `.tf` content cannot execute — structurally.** The report contains
+**no HTML-injection sinks at all**: no `innerHTML`, no `document.write`, no
+`eval`. Every label, path and source token is emitted as a DOM text node, so
+there is no HTML parser anywhere in the path from a `.tf` file to the screen.
+A CI check and a unit test fail the build if a sink is reintroduced.
+
+Driving a deliberately malicious fixture
+(`</script><img src=x onerror=alert(1)>` as a resource name, through every
+render path including the legend and search) in Chromium injects zero DOM
+elements, raises no dialogs and logs no errors. The JSON payload is escaped so
+it cannot terminate its own `<script>` block, and a hostile URL hash or a node
+id of `__proto__` does not pollute `Object.prototype`.
+
+**The scan is read-only and offline.** It reads `.tf` files and writes only to
+the path you give `-o` — verified by checksumming a scanned tree across a run.
+It never executes Terraform, never contacts a registry, and never opens a
+network socket. `os.walk` does not follow symlinks, so a self-referential link
+cannot loop and a link to `/etc` cannot escape the scan.
+
+**Resilient to bad input.** Unreadable files and unlistable directories become
+diagnostics rather than tracebacks; files over 8 MB are skipped with a note.
+Every redaction pattern has bounded quantifiers after a 200 KB single line was
+found to take 48 seconds — the same input now takes 0.003s.
+
+---
+
+## Several repositories, one report
+
+Each Terraform project in its own repo, cloned next to unrelated folders? Name
+the ones you want; everything else in the parent is ignored:
+
+```bash
+tfgraph scan ~/src/foundation ~/src/network ~/src/data-platform \
+             ~/src/orchestration ~/src/databases ~/src/app-serving \
+             -o estate.html
+```
+
+Or keep the list in a file, one argument per line:
+
+```bash
+printf 'scan\n%s\n-o\nestate.html\n' ~/src/*-infra > repos.txt
+tfgraph @repos.txt
+```
+
+Node labels gain the repository name when you scan more than one, so two repos
+that both contain `modules/network` stay distinguishable. `--exclude GLOB` is
+repeatable:
+
+```bash
+tfgraph scan ~/src/*-infra --exclude '*/examples' --exclude '*/test-fixtures'
+```
+
+If a `module { source = "../shared/…" }` points outside everything you scanned,
+the run says so rather than rendering a mysteriously empty module.
+
+---
+
+## Any provider, not just GCP
+
+Classification has three tiers, and **nothing is ever dropped** — an
+unrecognised resource is still a node with all its dependencies; classification
+only affects the label, colour and filter.
+
+1. **Named rules** — GCP in most detail (Dataproc, Composer, Cloud SQL, Compute
+   Engine, and Cloud Load Balancing correctly split from Compute despite the
+   shared `google_compute_` prefix), plus AWS and Azure.
+2. **Keyword inference** for everything else, so a provider nobody anticipated
+   still gets a real category: `snowflake_table` → database,
+   `cloudflare_record` → network, `okta_app_oauth` → security.
+3. **Provider name** as the label, prettified (`mongodbatlas` → MongoDB Atlas).
+
+References resolve across providers too — a `datadog_monitor` referencing a
+`kubernetes_deployment` is an edge like any other. See
+[`examples/mixed-providers`](examples/mixed-providers).
+
+---
+
+## Scale
+
+Measured on 5,880 nodes / 13,400 edges / 120 root projects / 460 `.tf` files:
+
+| | |
+|---|---|
+| scan | **0.5 s** |
+| output | 3.7 MB (0.2 MB gzipped) |
+| open in browser | 0.6 s |
+| redraw a level | 51 ms |
+| drill into a project | 85 ms |
+| search everything | 89 ms |
+
+It stays fast because drill-down **never renders the whole graph**: 460 nodes
+are drawn at the top level, not 5,880, and usually fewer than 20 inside a
+project.
+
+---
+
+## Output
+
+The scan **only reads** your Terraform tree. Output goes exactly where `-o`
+points and nowhere else:
+
+```bash
+tfgraph scan ./infra                          # -> ./tfgraph.html
+tfgraph scan ./infra -o graph.html            # the report
+tfgraph scan ./infra -o graph.json            # the IR instead
+tfgraph scan ./infra -o g.html --json g.json  # both
+```
+
+The JSON IR is the real product; the HTML is one renderer over it. It is
+versioned (`"schema": 1`) and every node carries `file:line`, so it also feeds
+graph diffs in CI, policy checks, or an MCP server.
+
+### In CI
+
+Nothing to install, so infrastructure docs that cannot drift are three lines:
+
+```yaml
+- run: ./tfgraph-cli scan ./infra -o site/index.html
+- uses: actions/upload-pages-artifact@v3
+  with: { path: site }
+```
+
+---
+
+## Limits, stated plainly
+
+- **Static analysis only.** `count` / `for_each` are flagged, not expanded —
+  one node per declaration, not per instance. Computed values are unknown.
+- **Local module sources only.** Registry and git modules appear as a module
+  call but are not followed, because their source is not in your tree.
+- **Hand-written HCL reader**, not `hashicorp/hcl` — the price of zero
+  dependencies. It handles comments, heredocs, interpolation, single- and
+  multi-line blocks, braces inside strings, CRLF, BOMs and non-UTF-8 bytes, and
+  is fuzzed against 22 malformed inputs. Anything it cannot parse — including
+  duplicate resource addresses — is reported in the diagnostics panel rather
+  than silently dropped. Check diagnostics on your first real run.
+- **`.tf.json` files are not read.** Only HCL syntax is parsed.
+- **Root detection is a heuristic**: a directory with a `backend` or `provider`
+  block that no other module imports. Run `tfgraph list` first and confirm the
+  count matches what you expect.
+- Terraform is never executed, so this shows **what your code says**, not what
+  is deployed. For deployed reality see the
+  [Infragraph notes](docs/landscape.md#4a-infragraph-in-detail--and-why-it-isnt-this-projects-competitor).
+
+---
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests -v     # 62 tests, stdlib only
+```
+
+CI runs the suite on Python 3.9–3.13, scans both fixtures, and fails the build
+if the report gains an external URL or a non-stdlib import creeps in.
+
+| File | Responsibility |
+|---|---|
+| `tfgraph-cli` | self-locating launcher |
+| `tfgraph/__main__.py` | CLI and orchestration |
+| `tfgraph/hcl.py` | HCL lexer and block parser |
+| `tfgraph/scan.py` | discovery, module instantiation, graph building |
+| `tfgraph/services.py` | resource type → service and category |
+| `tfgraph/redact.py` | credential stripping |
+| `tfgraph/render.py` | 27 lines: inline the IR into the template |
+| `tfgraph/template.html` | the entire UI |
+
+Changing how the report looks or behaves means editing `template.html` and
+nothing else.
+
+**Docs**
+
+- [docs/pipeline.md](docs/pipeline.md) — how a scan runs, stage by stage, with
+  a flow diagram
+- [docs/landscape.md](docs/landscape.md) — the market, measured tool by tool
+- [docs/architecture.md](docs/architecture.md) — the design decisions
+
+---
+
+## Licence
+
+[MIT](LICENSE).

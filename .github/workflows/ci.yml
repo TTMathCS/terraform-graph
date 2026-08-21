@@ -34,6 +34,28 @@ jobs:
             echo "::error::report references an external URL"; exit 1
           fi
 
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install from source and run the installed entry point
+        run: |
+          python -m pip install --quiet .
+          cd /tmp                       # prove it does not depend on the repo cwd
+          tfgraph --version
+          tfgraph scan "$GITHUB_WORKSPACE/examples/gcp-estate" -o /tmp/installed.html
+      - name: The UI template must ship inside the wheel
+        run: |
+          python - <<'PY'
+          import os, tfgraph.render as r
+          assert os.path.exists(r.TEMPLATE_PATH), "template.html missing from the installed package"
+          assert len(open("/tmp/installed.html").read()) > 100_000
+          print("installed package renders")
+          PY
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -41,8 +63,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install ruff
-      - run: ruff check tfgraph tests
+      # Pinned. An unpinned `pip install ruff` made the build depend on which
+      # rules ruff defaulted to on the day it ran: it passed locally and failed
+      # here. The rule set itself is pinned in pyproject.toml.
+      - run: pip install "ruff==0.15.8"
+      - run: ruff check --no-cache tfgraph tests
       - name: The report UI must contain no HTML-injection sinks
         run: |
           # strip // and /* */ comments, then look for any parser-fed sink

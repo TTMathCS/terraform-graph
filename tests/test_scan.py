@@ -16,11 +16,11 @@ from collections import deque
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tfgraph import hcl                                    # noqa: E402
-from tfgraph.services import classify           # noqa: E402
-from tfgraph.render import render                          # noqa: E402
-from tfgraph.redact import redact                           # noqa: E402
-from tfgraph.scan import build, discover                   # noqa: E402
+from tfgraph import hcl
+from tfgraph.redact import redact
+from tfgraph.render import render
+from tfgraph.scan import build, discover
+from tfgraph.services import classify
 
 FIXTURE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                        "examples", "gcp-estate")
@@ -320,7 +320,7 @@ class TestMalformedAndAwkwardInput(unittest.TestCase):
         g = self._build({"main.tf":
             'terraform { backend "gcs" { bucket = "b"\n prefix = "pfx" } }\n'
             'provider "google" {}\nresource "google_storage_bucket" "x" { name = "n" }\n'})
-        proj = [n for n in g["nodes"] if n["kind"] == "project"][0]
+        proj = next(n for n in g["nodes"] if n["kind"] == "project")
         self.assertEqual("gcs", proj["backend"])
         self.assertEqual("pfx", proj["backend_key"])
 
@@ -352,7 +352,7 @@ class TestMalformedAndAwkwardInput(unittest.TestCase):
         g = self._build({"main.tf":
             'provider "google" {}\r\n\r\nresource "google_storage_bucket" "x" {\r\n'
             '  name = "n"\r\n}\r\n'})
-        res = [n for n in g["nodes"] if n["kind"] == "resource"][0]
+        res = next(n for n in g["nodes"] if n["kind"] == "resource")
         self.assertTrue(res["file"].endswith(":3"), res["file"])
 
     def test_recursive_module_terminates(self):
@@ -415,10 +415,11 @@ class TestSecurity(unittest.TestCase):
         """The report builds DOM nodes; no string is ever parsed as HTML, so
         nothing in a .tf file can become markup. Enforced, not argued."""
         import re
+
         from tfgraph.render import TEMPLATE_PATH
         src = open(TEMPLATE_PATH, encoding="utf-8").read()
-        src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)      # block comments
-        src = re.sub(r"^\s*//.*$", "", src, flags=re.M)       # line comments
+        src = re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)      # block comments
+        src = re.sub(r"^\s*//.*$", "", src, flags=re.MULTILINE)       # line comments
         found = re.findall(
             r"\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval|new Function)\b", src)
         self.assertEqual([], found)
@@ -479,6 +480,7 @@ class TestSecurity(unittest.TestCase):
 class TestResilience(unittest.TestCase):
     def test_oversized_files_are_skipped_with_a_diagnostic(self):
         import tempfile
+
         from tfgraph.scan import MAX_FILE_BYTES, _read_safe
         with tempfile.NamedTemporaryFile("w", suffix=".tf", delete=False) as fh:
             fh.write("x" * 16)
@@ -520,8 +522,23 @@ class TestCli(unittest.TestCase):
         self.assertNotIn("BrokenPipeError", p.stderr)
         self.assertNotIn("Traceback", p.stderr)
 
+    def test_version_is_declared_once(self):
+        """pyproject and __init__ drift apart silently; a released wheel then
+        reports a version nobody can match to a commit."""
+        import re
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        pyproject = os.path.join(root, "pyproject.toml")
+        if not os.path.exists(pyproject):
+            self.skipTest("no pyproject.toml")
+        from tfgraph import __version__
+        with open(pyproject, encoding="utf-8") as fh:
+            declared = re.search(r'^version\s*=\s*"([^"]+)"', fh.read(), re.MULTILINE)
+        self.assertIsNotNone(declared)
+        self.assertEqual(__version__, declared.group(1))
+
     def test_version_flag(self):
         import subprocess
+
         from tfgraph import __version__
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         p = subprocess.run(["python3", "-m", "tfgraph", "--version"],

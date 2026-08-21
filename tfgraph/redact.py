@@ -99,12 +99,13 @@ def redact(text: str) -> tuple[str, int]:
                 count += 1
                 out_lines.append(f"{m.group(1)}{m.group(2)}{m.group(4)}{PLACEHOLDER}")
                 continue
-        if len(line) <= MAX_SCAN_LINE:
+        scanned = line
+        if len(scanned) <= MAX_SCAN_LINE:
             for rx, repl, guard in _SECRET_VALUE:
-                if guard and guard not in line:
+                if guard and guard not in scanned:
                     continue          # cheap substring test before the regex
-                line, n = rx.subn(repl, line)
+                scanned, n = rx.subn(repl, scanned)
                 count += n
-        out_lines.append(line)
+        out_lines.append(scanned)
 
     return "\n".join(out_lines), count

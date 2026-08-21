@@ -39,7 +39,7 @@ _BLOCK_HEADER = re.compile(
 _LABEL = re.compile(r"\"([^\"\n]*)\"|([A-Za-z_][A-Za-z0-9_-]+)")
 
 # An attribute assignment at the start of a (stripped) line.
-_ATTR = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*=(?!=)", re.M)
+_ATTR = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*=(?!=)", re.MULTILINE)
 
 
 @dataclass
@@ -50,7 +50,7 @@ class Block:
     end_line: int
     body: str                       # cleaned body text, comments/strings blanked
     body_offset: int                # offset of body within the cleaned file
-    children: list["Block"] = field(default_factory=list)
+    children: list[Block] = field(default_factory=list)
 
     @property
     def label(self) -> str:
@@ -119,7 +119,7 @@ def scan(src: str) -> tuple[str, list[tuple[int, str]]]:
                 emit(_blank(nl - i) + "\n")
                 i = nl + 1
                 line += 1
-                end = re.compile(r"^[ \t]*" + re.escape(tag) + r"[ \t]*$", re.M)
+                end = re.compile(r"^[ \t]*" + re.escape(tag) + r"[ \t]*$", re.MULTILINE)
                 m2 = end.search(src, i)
                 stop = m2.end() if m2 else n
                 body = src[i:stop]
@@ -265,9 +265,9 @@ def traversals(text: str, known_types: set[str] | None = None) -> list[tuple[str
     found: list[tuple[str, list[str]]] = []
     for m in _TRAVERSAL.finditer(text):
         root = m.group(1)
-        if root not in SCOPES:
-            if root not in known_types and not root.startswith(PROVIDER_PREFIXES):
-                continue
+        if (root not in SCOPES and root not in known_types
+                and not root.startswith(PROVIDER_PREFIXES)):
+            continue
         parts = [p for p in re.findall(r"\.([A-Za-z_*][A-Za-z0-9_-]*)", m.group(2))]
         if parts:
             found.append((root, parts))

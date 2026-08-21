@@ -1,0 +1,186 @@
+"""Command line entry point:  python3 -m tfgraph scan <dir> [-o out.html]"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections import Counter
+
+from . import __version__
+from .render import render
+from .scan import build, discover
+
+
+def _disp(p: str, paths: list[str]) -> str:
+    """Readable form of *p*, matching how the report labels the same node:
+    bare when one path was scanned, repository-prefixed when several were."""
+    p = os.path.abspath(p)
+    multi = len(paths) > 1
+    best = None
+    for raw_base in paths:
+        base = os.path.abspath(raw_base)
+        if p == base or p.startswith(base + os.sep):
+            rel = os.path.relpath(p, base)
+            cand = (os.path.basename(base) if rel == "."
+                    else os.path.join(os.path.basename(base), rel) if multi
+                    else rel)
+            if best is None or len(cand) < len(best):
+                best = cand
+    return (best or p).replace(os.sep, "/")
+
+
+def _check_paths(paths: list[str]) -> list[str] | None:
+    bad = [p for p in paths if not os.path.isdir(p)]
+    if bad:
+        for p in bad:
+            print(f"error: {p} is not a directory", file=sys.stderr)
+        return None
+    return [os.path.normpath(p) for p in paths]
+
+
+def _cmd_scan(args: argparse.Namespace) -> int:
+    roots = _check_paths(args.paths)
+    if roots is None:
+        return 2
+    root = roots[0]
+
+    graph = build(roots, args.exclude, redact_secrets=not args.no_redact)
+    projects = [n for n in graph["nodes"] if n["kind"] == "project"]
+    if not projects:
+        print(f"error: found no Terraform root modules under {', '.join(roots)}\n"
+              f"       a root module is a directory with a backend or provider block "
+              f"that no other module imports", file=sys.stderr)
+        return 1
+
+    out = args.output or "tfgraph.html"
+    if out.endswith(".json"):
+        with open(out, "w", encoding="utf-8") as fh:
+            json.dump(graph, fh, indent=2)
+    else:
+        title = args.title or (os.path.basename(os.path.abspath(root))
+                               if len(roots) == 1 else f"{len(roots)} repositories")
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write(render(graph, title))
+        if args.json:
+            with open(args.json, "w", encoding="utf-8") as fh:
+                json.dump(graph, fh, indent=2)
+
+    kinds = Counter(n["kind"] for n in graph["nodes"])
+    edges = Counter(e["kind"] for e in graph["edges"])
+    print("scanned " + (root if len(roots) == 1 else f"{len(roots)} paths"))
+    if len(roots) > 1:
+        for r in roots:
+            print(f"    {r}")
+    print(f"  projects        {kinds['project']}")
+    print(f"  shared modules  {kinds['moduledef']}")
+    print(f"  module calls    {kinds['module']}")
+    print(f"  resources       {kinds['resource']}")
+    print(f"  data sources    {kinds['data']}")
+    print(f"  scripts         {kinds['script']}")
+    print(f"  dependencies    {edges['ref'] + edges['input'] + edges['depends_on']}")
+    if edges.get("remote_state"):
+        print(f"  cross-project   {edges['remote_state']}  (terraform_remote_state)")
+    if not graph.get("redacted"):
+        print("  WARNING: --no-redact was used, so any passwords, tokens or keys "
+              "written literally in your .tf files are embedded in this report. "
+              "Do not publish it.")
+    elif graph.get("redactions"):
+        print(f"  redacted        {graph['redactions']} suspected secret(s) "
+              f"from the embedded source")
+    if graph.get("unresolved_modules"):
+        print(f"  NOTE: {len(graph['unresolved_modules'])} module call(s) point at "
+              f"directories outside the scanned paths, so their contents are not "
+              f"expanded. Add the directory to the scan to include them:")
+        for u in graph["unresolved_modules"][:5]:
+            print(f"    {u}")
+    if graph["diagnostics"]:
+        print(f"  diagnostics     {len(graph['diagnostics'])} (shown in the report)")
+    print(f"wrote {out}")
+    return 0
+
+
+def _cmd_list(args: argparse.Namespace) -> int:
+    paths = _check_paths(args.paths)
+    if paths is None:
+        return 2
+    defs, roots, scripts = discover(paths, args.exclude)
+    shared = [d for d in defs if d not in roots]
+    print(f"{len(roots)} root project(s):")
+    for r in roots:
+        md = defs[r]
+        be = md.backend.get("type") if md.backend else None
+        print(f"  {_disp(r, paths):44s} "
+              f"{len(md.by('resource')):3d} res  {len(md.calls):2d} module calls"
+              f"{'  backend=' + be if be else ''}")
+    print(f"\n{len(shared)} shared module(s):")
+    for s in sorted(shared):
+        md = defs[s]
+        print(f"  {_disp(s, paths):44s} "
+              f"{len(md.by('resource')):3d} res  {len(md.by('variable')):2d} in  "
+              f"{len(md.by('output')):2d} out  {len(md.calls):2d} submodule calls")
+    print(f"\n{len(scripts)} script(s):")
+    for s in scripts:
+        print(f"  {_disp(s, paths)}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="tfgraph",
+        fromfile_prefix_chars="@",
+        epilog="Scan several repositories at once:\n"
+               "  tfgraph scan ~/src/net ~/src/data ~/src/app -o estate.html\n"
+               "or keep the list in a file, one path per line:\n"
+               "  tfgraph scan @repos.txt -o estate.html",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Scan a tree of Terraform projects and render an interactive, "
+                    "drill-down dependency graph. Reads .tf files directly: no "
+                    "terraform init, no providers, no cloud credentials.")
+    ap.add_argument("--version", action="version", version=f"tfgraph {__version__}")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("scan", help="build the graph and write HTML (or JSON)")
+    s.add_argument("paths", nargs="*", default=["."], metavar="PATH",
+                   help="one or more directories to scan (default: .). Give each "
+                        "repository separately to keep unrelated sibling folders out.")
+    s.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                   help="skip directories matching this glob (repeatable), "
+                        "e.g. --exclude '*/examples' --exclude vendor")
+    s.add_argument("-o", "--output", help="output file; .html or .json (default: tfgraph.html)")
+    s.add_argument("--json", help="also write the graph IR to this path")
+    s.add_argument("--title", help="title shown in the report")
+    s.add_argument("--no-redact", action="store_true",
+                   help="embed Terraform source verbatim. Off by default: reports "
+                        "inline real HCL, which often contains passwords and tokens, "
+                        "and reports get shared. Only use for a local, private report.")
+    s.set_defaults(fn=_cmd_scan)
+
+    lst = sub.add_parser("list", help="print the discovered inventory and exit")
+    lst.add_argument("paths", nargs="*", default=["."], metavar="PATH",
+                   help="one or more directories to scan (default: .)")
+    lst.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                   help="skip directories matching this glob (repeatable)")
+    lst.set_defaults(fn=_cmd_list)
+
+    args = ap.parse_args(argv)
+    try:
+        return args.fn(args)
+    except BrokenPipeError:
+        # `tfgraph list ... | head` closes the pipe early. Point stdout at
+        # devnull so the interpreter's shutdown flush cannot re-raise, then
+        # exit the way a well-behaved unix tool does.
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except OSError:
+            pass
+        return 141
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

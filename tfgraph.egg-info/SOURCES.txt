@@ -1,0 +1,17 @@
+LICENSE
+README.md
+pyproject.toml
+tests/test_scan.py
+tfgraph/__init__.py
+tfgraph/__main__.py
+tfgraph/hcl.py
+tfgraph/redact.py
+tfgraph/render.py
+tfgraph/scan.py
+tfgraph/services.py
+tfgraph/template.html
+tfgraph.egg-info/PKG-INFO
+tfgraph.egg-info/SOURCES.txt
+tfgraph.egg-info/dependency_links.txt
+tfgraph.egg-info/entry_points.txt
+tfgraph.egg-info/top_level.txt

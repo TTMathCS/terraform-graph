@@ -17,7 +17,7 @@ TEMPLATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templa
 
 
 def load_template() -> str:
-    with open(TEMPLATE_PATH, "r", encoding="utf-8") as fh:
+    with open(TEMPLATE_PATH, encoding="utf-8") as fh:
         return fh.read()
 
 
