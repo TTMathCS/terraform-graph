@@ -43,6 +43,21 @@ jobs:
           python-version: "3.12"
       - run: pip install ruff
       - run: ruff check tfgraph tests
+      - name: The report UI must contain no HTML-injection sinks
+        run: |
+          # strip // and /* */ comments, then look for any parser-fed sink
+          python3 - <<'PY'
+          import re, sys, pathlib
+          src = pathlib.Path("tfgraph/template.html").read_text()
+          src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+          src = re.sub(r"^\s*//.*$", "", src, flags=re.M)
+          bad = re.findall(r"\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval|new Function)\b", src)
+          if bad:
+              print("::error::HTML-injection sink reintroduced: " + ", ".join(sorted(set(bad))))
+              sys.exit(1)
+          print("no injection sinks")
+          PY
+
       - name: No stdlib-only promise violations
         run: |
           if grep -rnE '^\s*(import|from) ' tfgraph/*.py \

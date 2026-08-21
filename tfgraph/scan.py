@@ -102,10 +102,33 @@ def _read_safe(path: str) -> tuple[str, str | None]:
         return "", f"{path}: cannot read ({exc.strerror or exc})"
 
 
-def _literal_attr(body: str, src: str, name: str) -> str | None:
-    """Pull a simple ``name = "value"`` out of a block, reading the raw source."""
-    m = re.search(rf"^\s*{re.escape(name)}\s*=\s*\"([^\"\n]*)\"", src, re.M)
-    return m.group(1) if m else None
+def _literal_attr(block: "hcl.Block", src: str, name: str) -> str | None:
+    """Pull a simple ``name = "value"`` out of *block*'s own body.
+
+    Scans the cleaned body - where comments and string contents are blanked but
+    byte offsets are preserved - so braces inside strings cannot confuse the
+    depth count, then reads the literal back out of the original source at the
+    same offset. Depth 0 only, so a nested block's attribute is never mistaken
+    for the block's own.
+
+    Anchoring on line starts (the previous approach) silently lost the value of
+    any single-line block such as ``module "m" { source = "./m" }``, which took
+    the module's entire subtree with it.
+    """
+    pat = re.compile(r"[{}]|(?<![\w.\-])" + re.escape(name) + r"\s*=")
+    depth = 0
+    for m in pat.finditer(block.body):
+        tok = m.group(0)
+        if tok == "{":
+            depth += 1
+        elif tok == "}":
+            depth -= 1
+        elif depth == 0:
+            tail = src[block.body_offset + m.end():]
+            lit = re.match(r"\s*\"([^\"\n]*)\"", tail)
+            if lit:
+                return lit.group(1)
+    return None
 
 
 def parse_dir(d: str) -> ModuleDef:
@@ -130,6 +153,14 @@ def parse_dir(d: str) -> ModuleDef:
 
         for b in pf.blocks:
             raw = "\n".join(src_lines[b.line - 1: b.end_line])
+            seen_here = {(d.kind, d.type, d.name) for d in md.decls}
+            if b.type in ("resource", "data") and len(b.labels) >= 2:
+                key = (b.type, b.labels[0], b.labels[1])
+                if key in seen_here:
+                    md.errors.append(
+                        f"{path}:{b.line}: duplicate {b.type} "
+                        f'"{b.labels[0]}" "{b.labels[1]}" - Terraform would reject this; '
+                        f"only the first declaration is graphed")
             if b.type == "resource" and len(b.labels) >= 2:
                 md.decls.append(Decl("resource", b.labels[0], b.labels[1], b.line, b.end_line, path, b.body, raw))
             elif b.type == "data" and len(b.labels) >= 2:
@@ -145,7 +176,7 @@ def parse_dir(d: str) -> ModuleDef:
                 md.has_provider = True
                 md.decls.append(Decl("provider", "", b.labels[0], b.line, b.end_line, path, b.body, raw))
             elif b.type == "module" and b.labels:
-                source = _literal_attr(b.body, raw, "source") or ""
+                source = _literal_attr(b, src, "source") or ""
                 md.calls.append(ModuleCall(
                     name=b.labels[0], source=source, line=b.line, end_line=b.end_line,
                     file=path, body=b.body, raw=raw,
@@ -155,12 +186,11 @@ def parse_dir(d: str) -> ModuleDef:
                 for c in b.children:
                     if c.type == "backend" and c.labels:
                         md.has_backend = True
-                        c_raw = "\n".join(src_lines[c.line - 1: c.end_line])
                         md.backend = {
                             "type": c.labels[0],
-                            "bucket": _literal_attr(c.body, c_raw, "bucket"),
-                            "prefix": _literal_attr(c.body, c_raw, "prefix"),
-                            "key": _literal_attr(c.body, c_raw, "key"),
+                            "bucket": _literal_attr(c, src, "bucket"),
+                            "prefix": _literal_attr(c, src, "prefix"),
+                            "key": _literal_attr(c, src, "key"),
                             "line": c.line,
                             "file": path,
                         }

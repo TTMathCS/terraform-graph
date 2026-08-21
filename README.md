@@ -178,11 +178,18 @@ know. `--no-redact` exists for a local, private report and prints a warning.
 > telltale attribute name and no recognisable shape can still get through.
 > Review a report before publishing it somewhere public.
 
-**Hostile `.tf` content cannot execute.** Driving a deliberately malicious
-fixture (`</script><img src=x onerror=alert(1)>` as a resource name, in every
-render path) in Chromium injects zero DOM elements, raises no dialogs and logs
-no errors. Source is HTML-escaped *before* highlighting is applied, and the
-JSON payload is escaped so it cannot terminate its own `<script>` block.
+**Hostile `.tf` content cannot execute — structurally.** The report contains
+**no HTML-injection sinks at all**: no `innerHTML`, no `document.write`, no
+`eval`. Every label, path and source token is emitted as a DOM text node, so
+there is no HTML parser anywhere in the path from a `.tf` file to the screen.
+A CI check and a unit test fail the build if a sink is reintroduced.
+
+Driving a deliberately malicious fixture
+(`</script><img src=x onerror=alert(1)>` as a resource name, through every
+render path including the legend and search) in Chromium injects zero DOM
+elements, raises no dialogs and logs no errors. The JSON payload is escaped so
+it cannot terminate its own `<script>` block, and a hostile URL hash or a node
+id of `__proto__` does not pollute `Object.prototype`.
 
 **The scan is read-only and offline.** It reads `.tf` files and writes only to
 the path you give `-o` — verified by checksumming a scanned tree across a run.
@@ -302,9 +309,12 @@ Nothing to install, so infrastructure docs that cannot drift are three lines:
 - **Local module sources only.** Registry and git modules appear as a module
   call but are not followed, because their source is not in your tree.
 - **Hand-written HCL reader**, not `hashicorp/hcl` — the price of zero
-  dependencies. It handles comments, heredocs, interpolation, nested blocks and
-  line spans, and reports anything it could not parse in the report's
-  diagnostics panel. Check diagnostics on your first real run.
+  dependencies. It handles comments, heredocs, interpolation, single- and
+  multi-line blocks, braces inside strings, CRLF, BOMs and non-UTF-8 bytes, and
+  is fuzzed against 22 malformed inputs. Anything it cannot parse — including
+  duplicate resource addresses — is reported in the diagnostics panel rather
+  than silently dropped. Check diagnostics on your first real run.
+- **`.tf.json` files are not read.** Only HCL syntax is parsed.
 - **Root detection is a heuristic**: a directory with a `backend` or `provider`
   block that no other module imports. Run `tfgraph list` first and confirm the
   count matches what you expect.
@@ -317,7 +327,7 @@ Nothing to install, so infrastructure docs that cannot drift are three lines:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests -v     # 53 tests, stdlib only
+python3 -m unittest discover -s tests -v     # 62 tests, stdlib only
 ```
 
 CI runs the suite on Python 3.9–3.13, scans both fixtures, and fails the build

@@ -294,6 +294,91 @@ class TestMultiplePaths(unittest.TestCase):
         self.assertEqual("10-network", g["scanned"][0]["label"])
 
 
+class TestMalformedAndAwkwardInput(unittest.TestCase):
+    """Real repositories contain things the happy path never exercises."""
+
+    def _build(self, files):
+        import tempfile
+        d = tempfile.mkdtemp()
+        for rel, content in files.items():
+            p = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as fh:
+                fh.write(content)
+        return build(d)
+
+    def test_single_line_module_block_resolves(self):
+        """A one-line `module "m" { source = "./m" }` used to lose its source
+        and take its entire subtree with it."""
+        g = self._build({
+            "main.tf": 'provider "google" {}\nmodule "m" { source = "./m" }\n',
+            "m/main.tf": 'resource "google_storage_bucket" "inner" { name = "n" }\n',
+        })
+        self.assertIn("inner", [n.get("rname") for n in g["nodes"]])
+
+    def test_inline_backend_block_is_parsed(self):
+        g = self._build({"main.tf":
+            'terraform { backend "gcs" { bucket = "b"\n prefix = "pfx" } }\n'
+            'provider "google" {}\nresource "google_storage_bucket" "x" { name = "n" }\n'})
+        proj = [n for n in g["nodes"] if n["kind"] == "project"][0]
+        self.assertEqual("gcs", proj["backend"])
+        self.assertEqual("pfx", proj["backend_key"])
+
+    def test_nested_block_attribute_does_not_shadow_the_outer_one(self):
+        g = self._build({
+            "main.tf": 'provider "google" {}\nmodule "m" {\n  source = "./m"\n'
+                       '  cfg { source = "DECOY" }\n}\n',
+            "m/main.tf": 'resource "google_storage_bucket" "inner" { name = "n" }\n',
+        })
+        self.assertIn("inner", [n.get("rname") for n in g["nodes"]])
+
+    def test_duplicate_address_is_reported_not_silently_dropped(self):
+        g = self._build({
+            "main.tf": 'provider "google" {}\n',
+            "a.tf": 'resource "google_storage_bucket" "dup" { name = "one" }\n',
+            "b.tf": 'resource "google_storage_bucket" "dup" { name = "two" }\n',
+        })
+        self.assertTrue(any("duplicate resource" in d for d in g["diagnostics"]))
+
+    def test_braces_inside_strings_do_not_end_a_block(self):
+        g = self._build({"main.tf":
+            'provider "google" {}\n'
+            'resource "google_storage_bucket" "x" {\n  name = "}"\n}\n'
+            'resource "google_storage_bucket" "y" { name = "y" }\n'})
+        self.assertEqual(["x", "y"], sorted(n["rname"] for n in g["nodes"]
+                                            if n["kind"] == "resource"))
+
+    def test_crlf_line_numbers_are_correct(self):
+        g = self._build({"main.tf":
+            'provider "google" {}\r\n\r\nresource "google_storage_bucket" "x" {\r\n'
+            '  name = "n"\r\n}\r\n'})
+        res = [n for n in g["nodes"] if n["kind"] == "resource"][0]
+        self.assertTrue(res["file"].endswith(":3"), res["file"])
+
+    def test_recursive_module_terminates(self):
+        g = self._build({
+            "main.tf": 'provider "google" {}\nmodule "a" { source = "./a" }\n',
+            "a/main.tf": 'module "b" { source = "../b" }\n'
+                         'resource "google_storage_bucket" "a" { name = "a" }\n',
+            "b/main.tf": 'module "a" { source = "../a" }\n'
+                         'resource "google_storage_bucket" "b" { name = "b" }\n',
+        })
+        from tfgraph.scan import MAX_MODULE_DEPTH
+        deepest = max(n["id"].count("module.") for n in g["nodes"])
+        self.assertLessEqual(deepest, MAX_MODULE_DEPTH + 1)
+        self.assertTrue(g["nodes"])
+
+    def test_malformed_files_never_raise(self):
+        for bad in ['resource "a" "b" {\n  x = 1\n',        # unclosed
+                    'resource "a" "b" {}\n}\n}\n',          # extra braces
+                    'x = <<EOT\nnever closed\n',             # open heredoc
+                    'resource "a" "b" {\n  n = "oops\n}\n',  # open string
+                    '/* unclosed comment\n',
+                    '']:
+            g = self._build({"main.tf": 'provider "google" {}\n' + bad})
+            self.assertIsInstance(g["nodes"], list)
+
+
 class TestSecurity(unittest.TestCase):
     """The report embeds real Terraform source and is meant to be shared, so
     both halves matter: hostile input must not execute, and credentials must
@@ -325,6 +410,18 @@ class TestSecurity(unittest.TestCase):
             "edges": [], "diagnostics": []}, "t")
         island = html.split('type="application/json">', 1)[1].split("</script>", 1)[0]
         self.assertNotIn("</", island)
+
+    def test_ui_has_no_html_injection_sinks(self):
+        """The report builds DOM nodes; no string is ever parsed as HTML, so
+        nothing in a .tf file can become markup. Enforced, not argued."""
+        import re
+        from tfgraph.render import TEMPLATE_PATH
+        src = open(TEMPLATE_PATH, encoding="utf-8").read()
+        src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)      # block comments
+        src = re.sub(r"^\s*//.*$", "", src, flags=re.M)       # line comments
+        found = re.findall(
+            r"\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval|new Function)\b", src)
+        self.assertEqual([], found)
 
     def test_passwords_are_redacted_from_embedded_source(self):
         out, n = redact('resource "x" "y" {\n  password = "SuperSecret123!"\n}')
