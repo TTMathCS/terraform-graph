@@ -307,3 +307,23 @@ def attr_exprs(body: str) -> list[tuple[str, str]]:
         out.append((name, "\n".join(parts)))
         i = j if j > i else i + 1
     return out
+
+
+def top_level_attrs(body: str) -> set[str]:
+    """Attribute names assigned at brace depth 0 of *body*.
+
+    ``attributes()`` also reports attributes of nested blocks, which is wrong
+    when asking "does this variable declare a default?" - a nested block could
+    supply the name instead.
+    """
+    names: set[str] = set()
+    depth = 0
+    for m in re.finditer(r"[{}]|(?<![\w.\-])([A-Za-z_][A-Za-z0-9_-]*)\s*=(?!=)", body):
+        tok = m.group(0)
+        if tok == "{":
+            depth += 1
+        elif tok == "}":
+            depth -= 1
+        elif depth == 0:
+            names.add(m.group(1))
+    return names

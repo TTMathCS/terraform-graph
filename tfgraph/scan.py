@@ -12,6 +12,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from . import checks as _checks
 from . import hcl
 from .redact import redact
 from .services import classify
@@ -65,6 +66,9 @@ class ModuleDef:
     errors: list[str] = field(default_factory=list)
     has_provider: bool = False
     has_backend: bool = False
+    required_version: str | None = None
+    # provider local name -> whether its entry carries a version constraint
+    required_providers: dict = field(default_factory=dict)
 
     def strings_in(self, file: str, lo: int, hi: int) -> list[str]:
         """String literals declared inside one block's line span."""
@@ -170,7 +174,9 @@ def parse_dir(d: str) -> ModuleDef:
             elif b.type == "output" and b.labels:
                 md.decls.append(Decl("output", "", b.labels[0], b.line, b.end_line, path, b.body, raw))
             elif b.type == "locals":
-                for attr in hcl.attributes(b.body):
+                # depth-0 only: `locals { labels = { env = ... } }` declares
+                # one local, not one per key of the map it is assigned.
+                for attr in sorted(hcl.top_level_attrs(b.body)):
                     md.decls.append(Decl("local", "", attr, b.line, b.end_line, path, b.body, raw))
             elif b.type == "provider" and b.labels:
                 md.has_provider = True
@@ -183,7 +189,11 @@ def parse_dir(d: str) -> ModuleDef:
                     count_expr=bool(re.search(r"^\s*(count|for_each)\s*=", b.body, re.MULTILINE)),
                 ))
             elif b.type == "terraform":
+                md.required_version = _literal_attr(b, src, "required_version")
                 for c in b.children:
+                    if c.type == "required_providers":
+                        for prov, expr in hcl.attr_exprs(c.body):
+                            md.required_providers[prov] = "version" in expr
                     if c.type == "backend" and c.labels:
                         md.has_backend = True
                         md.backend = {
@@ -296,6 +306,7 @@ class GraphBuilder:
             self.script_by_name.setdefault(os.path.basename(sc), []).append(sc)
         # backend key -> project id, for remote-state resolution
         self.backend_index: dict[str, str] = {}
+        self._findings: list = []
 
     # -- helpers ----------------------------------------------------------
     def rel(self, p: str) -> str:
@@ -386,6 +397,9 @@ class GraphBuilder:
         for rd in self.roots:
             self._add_project(rd)
         self._link_remote_state()
+        self._findings = _checks.run(
+            self.defs, set(self.roots), self.scripts,
+            {"nodes": list(self.nodes.values()), "edges": self.edges}, self.rel)
         return {
             "schema": 1,
             "root": self.root,
@@ -395,6 +409,7 @@ class GraphBuilder:
             "edges": self.edges,
             "diagnostics": sorted({e for md in self.defs.values() for e in md.errors}),
             "unresolved_modules": self.unresolved,
+            "findings": [f.as_dict() for f in self._findings],
             "redactions": self.redactions,
             "redacted": self.redact_secrets,
         }

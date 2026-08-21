@@ -46,6 +46,23 @@ aside{background:var(--panel);overflow:auto;flex-shrink:0}
 #tree{width:290px;border-right:1px solid var(--line);padding:8px 0}
 #tree.hidden,#detail.hidden{display:none}
 .tools button.off{opacity:.5}
+.tools button.sev-error{border-color:var(--security);color:var(--security);font-weight:650}
+.tools button.sev-warning{border-color:var(--observability);color:var(--observability)}
+#sheet .fnd{border-top:1px solid var(--line);padding:8px 0;font-size:12px}
+#sheet .fnd:first-of-type{border-top:0}
+#sheet .fnd .hd{display:flex;gap:8px;align-items:baseline}
+#sheet .fnd .sev{font-size:9.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;
+  padding:1px 6px;border-radius:4px;flex-shrink:0}
+#sheet .fnd .sev.error{background:var(--security);color:#fff}
+#sheet .fnd .sev.warning{background:var(--observability);color:#fff}
+#sheet .fnd .sev.info{background:var(--line);color:var(--muted)}
+#sheet .fnd .rid{font:11px ui-monospace,Menlo,monospace;color:var(--muted);flex-shrink:0}
+#sheet .fnd .loc{font:10.5px ui-monospace,Menlo,monospace;color:var(--muted);margin-top:2px}
+#sheet .grp{margin-top:14px;font-weight:700;font-size:12px}
+#sheet .filt{display:flex;gap:5px;margin:10px 0}
+#sheet .filt button{font:inherit;font-size:11px;padding:2px 9px;border-radius:20px;
+  border:1px solid var(--line);background:var(--panel);color:var(--muted);cursor:pointer}
+#sheet .filt button.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
 #detail{width:390px;border-left:1px solid var(--line);padding:14px}
 #canvas{flex:1;display:flex;flex-direction:column;min-width:0;position:relative}
 #crumbs{display:flex;gap:6px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);
@@ -152,6 +169,7 @@ pre.src .n{color:var(--database)}
     <div class="tools">
       <button id="btn-tree" title="Show/hide the hierarchy panel">tree</button>
       <button id="btn-detail" title="Show/hide the details panel">details</button>
+      <button id="btn-issues" title="Potential problems found in this code">issues</button>
       <button id="btn-legend" title="What the colours and line styles mean">legend</button>
       <button id="btn-theme" title="Light / dark / follow system">theme</button>
       <button id="btn-help" title="Keyboard shortcuts (?)">?</button>
@@ -909,6 +927,7 @@ document.addEventListener('keydown', e => {
   if (e.key === '[' && !typing) document.getElementById('btn-tree').click();
   if (e.key === ']' && !typing) document.getElementById('btn-detail').click();
   if (e.key === '?' && !typing) { e.preventDefault(); showHelp(); }
+  if (e.key === 'i' && !typing) document.getElementById('btn-issues').click();
   if (e.key === 'Escape' && !overlay.hidden) { overlay.hidden = true; }
   if (e.key === '/' && !typing) { e.preventDefault(); searchBox.focus(); }
 });
@@ -1003,6 +1022,7 @@ const SHORTCUTS = [
   ['t', 'cycle theme'],
   ['[', 'show / hide the hierarchy panel'],
   [']', 'show / hide the details panel'],
+  ['i', 'potential problems found in this code'],
   ['?', 'this help'],
   ['drag', 'pan'],
   ['scroll', 'zoom'],
@@ -1021,6 +1041,73 @@ function showHelp() {
   });
 }
 document.getElementById('btn-help').onclick = showHelp;
+
+/* ---------- findings ---------- */
+const FINDINGS = DATA.findings || [];
+const SEV_ORDER = {error: 0, warning: 1, info: 2};
+let sevFloor = FINDINGS.some(f => f.severity !== 'info') ? 1 : 2;
+
+(function issueBadge() {
+  const b = document.getElementById('btn-issues');
+  const err = FINDINGS.filter(f => f.severity === 'error').length;
+  const warn = FINDINGS.filter(f => f.severity === 'warning').length;
+  b.textContent = err ? 'issues ' + err + '\u2715'
+                : warn ? 'issues ' + warn
+                : FINDINGS.length ? 'issues' : 'no issues';
+  if (err) b.classList.add('sev-error');
+  else if (warn) b.classList.add('sev-warning');
+  if (!FINDINGS.length) b.disabled = true;
+})();
+
+function renderIssues(d) {
+  const h = document.createElement('h3');
+  h.textContent = 'Potential problems';
+  d.appendChild(h);
+
+  const filt = document.createElement('div'); filt.className = 'filt';
+  ['error', 'warning', 'info'].forEach((sev, i) => {
+    const n = FINDINGS.filter(f => f.severity === sev).length;
+    const b = document.createElement('button');
+    b.textContent = sev + ' ' + n;
+    b.classList.toggle('on', i <= sevFloor);
+    b.onclick = () => { sevFloor = i; showSheet(renderIssues); };
+    filt.appendChild(b);
+  });
+  d.appendChild(filt);
+
+  const shown = FINDINGS.filter(f => SEV_ORDER[f.severity] <= sevFloor);
+  if (!shown.length) {
+    const p = document.createElement('div'); p.className = 'empty';
+    p.textContent = 'Nothing at this severity.';
+    d.appendChild(p); return;
+  }
+  const byScope = new Map();
+  for (const f of shown) {
+    const k = f.scope || '(estate)';
+    if (!byScope.has(k)) byScope.set(k, []);
+    byScope.get(k).push(f);
+  }
+  for (const [scope, list] of [...byScope].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const g = document.createElement('div'); g.className = 'grp';
+    g.textContent = scope + '  (' + list.length + ')';
+    d.appendChild(g);
+    list.sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity]
+                     || a.rule.localeCompare(b.rule));
+    for (const f of list) {
+      const row = document.createElement('div'); row.className = 'fnd';
+      const hd = document.createElement('div'); hd.className = 'hd';
+      const sv = document.createElement('span'); sv.className = 'sev ' + f.severity;
+      sv.textContent = f.severity;
+      const rid = document.createElement('span'); rid.className = 'rid'; rid.textContent = f.rule;
+      const txt = document.createElement('span'); txt.textContent = f.detail;
+      hd.append(sv, rid, txt);
+      const loc = document.createElement('div'); loc.className = 'loc'; loc.textContent = f.where;
+      row.append(hd, loc);
+      d.appendChild(row);
+    }
+  }
+}
+document.getElementById('btn-issues').onclick = () => showSheet(renderIssues);
 
 /* Collapsing a panel gives the canvas back ~300px, which on a laptop is the
    difference between a legible level and a squint. The choice is remembered. */

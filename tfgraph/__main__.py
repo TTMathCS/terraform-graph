@@ -9,6 +9,7 @@ import sys
 from collections import Counter
 
 from . import __version__
+from .checks import RULES, SEVERITIES
 from .render import render
 from .scan import build, discover
 
@@ -82,6 +83,11 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     print(f"  dependencies    {edges['ref'] + edges['input'] + edges['depends_on']}")
     if edges.get("remote_state"):
         print(f"  cross-project   {edges['remote_state']}  (terraform_remote_state)")
+    fnd = graph.get("findings") or []
+    if fnd:
+        counts = {sev: sum(1 for f in fnd if f["severity"] == sev) for sev in SEVERITIES}
+        parts = [f"{counts[s]} {s}" for s in SEVERITIES if counts[s]]
+        print(f"  issues          {', '.join(parts)}  (run `tfgraph check` for detail)")
     if not graph.get("redacted"):
         print("  WARNING: --no-redact was used, so any passwords, tokens or keys "
               "written literally in your .tf files are embedded in this report. "
@@ -126,6 +132,54 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+_SEV_ICON = {"error": "E", "warning": "W", "info": "i"}
+
+
+def _cmd_check(args: argparse.Namespace) -> int:
+    if args.list_rules:
+        for rule, (sev, title) in sorted(RULES.items()):
+            print(f"  {rule}  {sev:<8} {title}")
+        return 0
+
+    paths = _check_paths(args.paths)
+    if paths is None:
+        return 2
+
+    graph = build(paths, args.exclude, redact_secrets=True)
+    findings = graph.get("findings") or []
+
+    floor = SEVERITIES.index(args.severity)
+    shown = [f for f in findings if SEVERITIES.index(f["severity"]) <= floor]
+    if args.rule:
+        wanted = {r.upper() for r in args.rule}
+        shown = [f for f in shown if f["rule"] in wanted]
+
+    if args.format == "json":
+        json.dump(shown, sys.stdout, indent=2)
+        print()
+    else:
+        order = {s: i for i, s in enumerate(SEVERITIES)}
+        shown = sorted(shown, key=lambda f: (f["scope"], order[f["severity"]],
+                                             f["rule"], f["where"]))
+        scope = object()
+        for f in shown:
+            if f["scope"] != scope:
+                scope = f["scope"]
+                print(f"\n{scope or '(estate)'}")
+            print(f"  {_SEV_ICON[f['severity']]} {f['rule']}  {f['detail']}")
+            print(f"          {f['where']}")
+        counts = {sev: sum(1 for f in findings if f["severity"] == sev) for sev in SEVERITIES}
+        print("\n" + ", ".join(f"{counts[s]} {s}" for s in SEVERITIES))
+        hidden = len(findings) - len(shown)
+        if hidden and not args.rule:
+            print(f"{hidden} more below --severity {args.severity}")
+
+    if args.exit_zero:
+        return 0
+    fail_at = 1 if args.strict else 0        # warning vs error
+    return 1 if any(SEVERITIES.index(f["severity"]) <= fail_at for f in findings) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="tfgraph",
@@ -156,6 +210,24 @@ def main(argv: list[str] | None = None) -> int:
                         "inline real HCL, which often contains passwords and tokens, "
                         "and reports get shared. Only use for a local, private report.")
     s.set_defaults(fn=_cmd_scan)
+
+    chk = sub.add_parser("check", help="report potential problems in the Terraform code")
+    chk.add_argument("paths", nargs="*", default=["."], metavar="PATH",
+                     help="one or more directories to scan (default: .)")
+    chk.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                     help="skip directories matching this glob (repeatable)")
+    chk.add_argument("--severity", choices=SEVERITIES, default="warning",
+                     help="lowest severity to display (default: warning)")
+    chk.add_argument("--rule", action="append", metavar="ID",
+                     help="only this rule, e.g. --rule TF003 (repeatable)")
+    chk.add_argument("--format", choices=["text", "json"], default="text")
+    chk.add_argument("--strict", action="store_true",
+                     help="exit non-zero on warnings too, not just errors")
+    chk.add_argument("--exit-zero", action="store_true",
+                     help="always exit 0, for advisory use in CI")
+    chk.add_argument("--list-rules", action="store_true",
+                     help="print every rule and its severity, then exit")
+    chk.set_defaults(fn=_cmd_check)
 
     lst = sub.add_parser("list", help="print the discovered inventory and exit")
     lst.add_argument("paths", nargs="*", default=["."], metavar="PATH",

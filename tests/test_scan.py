@@ -17,6 +17,7 @@ from collections import deque
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tfgraph import hcl
+from tfgraph.checks import RULES, SEVERITIES
 from tfgraph.redact import redact
 from tfgraph.render import render
 from tfgraph.scan import build, discover
@@ -377,6 +378,90 @@ class TestMalformedAndAwkwardInput(unittest.TestCase):
                     '']:
             g = self._build({"main.tf": 'provider "google" {}\n' + bad})
             self.assertIsInstance(g["nodes"], list)
+
+
+MESSY = os.path.join(os.path.dirname(FIXTURE), "messy-estate")
+
+
+class TestChecks(unittest.TestCase):
+    """Every rule must fire on the deliberately broken fixture, and must not
+    fire on the clean one - a check nobody can trust gets ignored."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.messy = {f["rule"] for f in build(MESSY)["findings"]}
+        cls.clean = build(FIXTURE)["findings"]
+
+    def test_every_error_and_warning_rule_fires_on_the_broken_fixture(self):
+        expected = {r for r, (sev, _) in RULES.items() if sev in ("error", "warning")}
+        # TF006/TF007 need duplicate addresses and a cycle, covered separately
+        expected -= {"TF006", "TF007"}
+        self.assertEqual(set(), expected - self.messy,
+                         f"rules that never fired: {sorted(expected - self.messy)}")
+
+    def test_clean_fixture_raises_no_errors(self):
+        errors = [f for f in self.clean if f["severity"] == "error"]
+        self.assertEqual([], errors, errors)
+
+    def test_clean_fixture_warnings_are_true_positives(self):
+        """Two variables really are unused in the fixture; anything else is noise."""
+        warns = [f for f in self.clean if f["severity"] == "warning"]
+        self.assertEqual({"TF100"}, {f["rule"] for f in warns})
+        self.assertEqual(2, len(warns))
+
+    def test_findings_carry_a_usable_location(self):
+        for f in build(MESSY)["findings"]:
+            self.assertTrue(f["where"], f)
+            self.assertIn(f["severity"], SEVERITIES)
+            self.assertIn(f["rule"], RULES)
+
+    def test_bucket_object_name_is_not_mistaken_for_a_script(self):
+        """`name = "init-actions/install-deps.sh"` is a remote object key."""
+        self.assertNotIn("TF008", {f["rule"] for f in self.clean})
+
+    def test_required_version_check_reads_structure_not_comments(self):
+        """An earlier version was satisfied by a comment mentioning the word."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "main.tf"), "w") as fh:
+                fh.write('# this file has no required_version at all\n'
+                         'terraform { backend "local" {} }\nprovider "google" {}\n')
+            rules = {f["rule"] for f in build(d)["findings"]}
+        self.assertIn("TF104", rules)
+
+    def test_locals_with_a_nested_map_declare_one_local(self):
+        """`locals { labels = { env = ... } }` is one local, not four."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "main.tf"), "w") as fh:
+                fh.write('provider "google" {}\n'
+                         'locals {\n  labels = {\n    env = "p"\n    team = "x"\n  }\n}\n'
+                         'output "o" {\n  description = "d"\n  value = local.labels\n}\n')
+            g = build(d)
+        locals_ = [n["label"] for n in g["nodes"] if n["kind"] == "local"]
+        self.assertEqual(["local.labels"], locals_)
+        self.assertNotIn("TF101", {f["rule"] for f in g["findings"]})
+
+    def test_cycle_is_detected(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "main.tf"), "w") as fh:
+                fh.write('provider "google" {}\n'
+                         'resource "google_storage_bucket" "a" { name = google_storage_bucket.b.id }\n'
+                         'resource "google_storage_bucket" "b" { name = google_storage_bucket.a.id }\n')
+            rules = {f["rule"] for f in build(d)["findings"]}
+        self.assertIn("TF007", rules)
+
+    def test_duplicate_address_is_reported_as_a_finding(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "main.tf"), "w") as fh:
+                fh.write('provider "google" {}\n')
+            for n in ("a", "b"):
+                with open(os.path.join(d, n + ".tf"), "w") as fh:
+                    fh.write('resource "google_storage_bucket" "dup" { name = "x" }\n')
+            rules = {f["rule"] for f in build(d)["findings"]}
+        self.assertIn("TF006", rules)
 
 
 class TestSecurity(unittest.TestCase):

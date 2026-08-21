@@ -28,6 +28,14 @@ jobs:
           python -m tfgraph list examples/gcp-estate
           python -m tfgraph scan examples/gcp-estate -o /tmp/estate.html
           python -m tfgraph scan examples/mixed-providers -o /tmp/mixed.html
+      - name: Health checks behave on both fixtures
+        run: |
+          python -m tfgraph check examples/gcp-estate            # clean: exit 0
+          if python -m tfgraph check examples/messy-estate; then
+            echo "::error::messy fixture should have failed the check"; exit 1
+          fi
+          python -m tfgraph check examples/messy-estate --exit-zero >/dev/null
+
       - name: Report must stay self-contained
         run: |
           if grep -qE '(src|href)="https?://' /tmp/estate.html; then

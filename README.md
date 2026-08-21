@@ -150,6 +150,50 @@ legible floor.
 
 ---
 
+## Finding problems, not just drawing them
+
+Inherited an undocumented estate? `tfgraph check` reports what a previous owner
+would have told you. Everything is decided statically, so it runs on a bare
+checkout.
+
+```bash
+tfgraph check ~/src/*-infra
+```
+
+```
+app
+  E TF003  module "thing" does not pass required variable "needed"
+          app/main.tf:53
+  E TF005  module "gone" points at ./does-not-exist, which was not found
+          app/main.tf:59
+  W TF102  no backend block: state would be written locally
+          app
+  W TF106  1 value(s) in resource "admin" look like credentials
+          app/main.tf:31
+
+6 error, 9 warning, 9 info
+```
+
+Exit code is 1 if any **error** is found, `--strict` to fail on warnings too,
+`--exit-zero` for advisory use. `--format json` for machines, `--rule TF003` to
+focus, `--severity info` to see everything, `--list-rules` to print the lot.
+
+The same findings appear in the HTML report behind the **issues** button
+(`i`), grouped by project and filterable by severity:
+
+![Issues panel](docs/img/10-issues.png)
+
+| | Rules |
+|---|---|
+| **error** — Terraform would reject this, or it is already broken | undeclared `var`/`local`, required module argument not passed, unknown argument passed, module source missing, duplicate address, dependency cycle, referenced script missing |
+| **warning** — works today, real risk | unused variable/local, no backend (local state), unpinned provider / Terraform version / remote module, hardcoded credential, rule open to `0.0.0.0/0` |
+| **info** — worth knowing in unfamiliar code | undocumented variable/output, unused shared module, unreferenced script, resource with no dependencies |
+
+Default output shows errors and warnings; info is counted but hidden, because
+in a legacy estate "no description" alone can be hundreds of lines.
+
+---
+
 ## Security
 
 The report embeds real Terraform source and is designed to be shared, so this
@@ -333,7 +377,7 @@ Nothing to install, so infrastructure docs that cannot drift are three lines:
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests -v     # 63 tests, stdlib only
+python3 -m unittest discover -s tests -v     # 72 tests, stdlib only
 ```
 
 CI runs the suite on Python 3.9–3.13, scans both fixtures, installs the wheel
